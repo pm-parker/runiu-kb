@@ -1,5 +1,16 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.5.1 — 2026-12-22
+### 新增
+- **真实渲染门禁** `scripts/ui_shots.py`：playwright 逐视图真实渲染（8 视图 + pageerror/console.error 断言 + 截图），TCP 桥接 unix socket、自管 server 生命周期。v0.4.1 全黑事故的根治——字符串 grep 门禁永远发现不了 render 缺失/运行时异常
+- UI 按 v4 设计规范重做交互细节：topbar 控件统一 30px 基线；刷新改纯图标按钮；文档按扩展名显示类型图标（pdf/slides/sheet/epub/code/scan）；就绪但 0 分块的文档显示「无内容」badge；meta 数字等宽；overview 知识库列表单次 API
+### 修复（extractor 乱码三修复）
+- FlateDecode 解压失败时原样返回压缩字节，被 Tj 正则刮出二进制乱码块进索引 → 解压失败返回空
+- PDF 对象级 `_sane_text` 护栏：提取文本可打印字符占比 < 60% 丢弃（防 CID 字体/未知编码流）
+- 图片/二进制魔数走文本兜底，PNG 原文被当正文入库 → 图片返回 `needs_ocr=True`，已知二进制魔数 `ExtractError`，兜底文本须过 sane 检查
+### 测试
+- ui_shots 8 视图 0 错误（dark）；fixture 回归 scan.pdf/scan.png/scan_real.pdf 全部诚实 `needs_ocr=True`；smoke PASS traceback 0
+
 ## v0.5.0 — 2026-12-22
 ### 新增
 - **多源网页抓取**（纯标准库，无第三方依赖）

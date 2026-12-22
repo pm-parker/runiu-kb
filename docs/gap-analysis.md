@@ -1,7 +1,7 @@
 # 儒牛知识库 vs 喵喵知识库 · 差距分析
 
 > 目标软件指纹来源：懒猫商店详情页 + `meowkb.pcfast.heiyu.space` 实测探测（源码本机不可达）。
-> 当前版本：runiu-kb v0.5.0（测试机 fnos-testbox + 正式机 fnos-heiyu 均 running）。
+> 当前版本：runiu-kb v0.5.1（测试机 fnos-testbox + 正式机 fnos-heiyu 均 running）。
 
 ## 一、能力对照总表
 
