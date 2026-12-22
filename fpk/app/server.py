@@ -1007,7 +1007,9 @@ class Handler(BaseHTTPRequestHandler):
     def _route_search(self, method, r0, r1, r2, q, body, raw, ctype):
         if method == "GET":
             self._require(_int_or(q.get("collectionId")), "reader")
+            t0 = time.time()
             out = do_search(q)
+            out["tookMs"] = round((time.time() - t0) * 1000, 1)
             if self.uid and not q.get("collectionId"):
                 # 全库检索：过滤无权知识库的结果（个人版 uid=0 不过滤）
                 allowed = {c["id"] for c in list_collections(self.uid)}

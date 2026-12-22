@@ -236,7 +236,8 @@ def _pdf_objects(data: bytes) -> dict:
 
 
 def _decode_stream(body: bytes) -> bytes:
-    """解压 stream（FlateDecode）。无 filter 或解压失败则原样返回。"""
+    """解压 stream（FlateDecode）。无 filter 原样返回；解压失败返回空（绝不能把压缩原始字节当内容流，
+    否则二进制垃圾里偶现的 Tj/BT 字节会被当文本提取出乱码块污染索引）。"""
     sm = re.search(rb"stream\r?\n?(.*?)endstream", body, re.S)
     if not sm:
         return b""
@@ -252,8 +253,18 @@ def _decode_stream(body: bytes) -> bytes:
             try:
                 return zlib.decompressobj().decompress(raw)
             except zlib.error:
-                return raw
+                return b""
     return raw
+
+
+def _sane_text(s: str) -> bool:
+    """提取结果是否像人类文本：可打印字符占比 ≥ 60%，且替换符/控制符不过多。
+    防 CID 字体/未知编码流产出乱码进索引。"""
+    if not s:
+        return False
+    n = len(s)
+    bad = sum(1 for ch in s if (ord(ch) < 32 and ch not in "\n\r\t") or ord(ch) == 0xFFFD or (0xE000 <= ord(ch) <= 0xF8FF))
+    return (n - bad) / n >= 0.6
 
 
 def _pdf_text_from_stream(stream: bytes) -> str:
@@ -290,9 +301,11 @@ def _extract_pdf(data: bytes) -> str:
         if b"stream" not in body:
             continue
         stream = _decode_stream(body)
-        if b"Tj" not in stream and b"TJ" not in stream and b"BT" not in stream:
+        if not stream or (b"Tj" not in stream and b"TJ" not in stream and b"BT" not in stream):
             continue
-        texts.append(_pdf_text_from_stream(stream))
+        t = _pdf_text_from_stream(stream)
+        if _sane_text(t):
+            texts.append(t)
     text = "\n".join(t for t in texts if t.strip())
     return text.strip()
 
@@ -329,5 +342,15 @@ def extract(data: bytes, filename: str = "", content_type: str = "") -> tuple:
             or ct.startswith("text/"):
         return _extract_text(data), False
 
-    # 兜底：尝试文本读
-    return _extract_text(data), False
+    # 图片：无正文可提，标记需要 OCR（禁止把二进制原文当文本兜底）
+    if name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")) \
+            or ct.startswith("image/"):
+        return "", True
+
+    # 兜底：已知二进制魔数直接拒绝；其余尝试文本读且须通过 sane 检查，
+    # 否则标记 needs_ocr（宁可多走一次 OCR，不可索引二进制垃圾）
+    if data[:4] in (b"PK\x03\x04", b"Rar!", b"\x7fELF", b"%PDF") or data[:8] == b"\x89PNG\r\n\x1a\n" \
+            or data[:3] == b"ID3" or data[:2] == b"BM":
+        raise ExtractError("不支持的二进制格式")
+    t = _extract_text(data)
+    return (t, False) if _sane_text(t) else ("", True)

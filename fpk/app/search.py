@@ -95,4 +95,5 @@ def search(db, query: str, collection_id=None, limit: int = 20, semantic: bool =
         it.pop("_rank", None)
 
     db.log_search(query, collection_id, len(items))
-    return {"items": items, "total": len(items), "semantic": sem_available}
+    return {"items": items, "total": len(items), "semantic": sem_available,
+            "mode": "semantic+fts" if (semantic and sem_available) else "fts"}

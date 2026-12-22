@@ -3,72 +3,246 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>儒牛知识库</title>
 <style>
+/* ===== 设计系统：飞牛 OS 原生直角风（克制工程风，Linear/飞牛设置页向） =====
+   直角 4px（toggle 全圆）· 唯一主蓝只给可点击与状态 · 无渐变无彩色阴影 ·
+   字号固定 12/13/14/16/20 · 数字 tabular-nums · 动效只有 opacity+2px 位移 120ms ·
+   弹层唯一一层阴影 · 其余靠 1px 边框分层 · 深浅双主题 CSS 变量 */
 :root{
-  --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --border:#2a2f3a;
-  --text:#e6e8ec; --muted:#8b93a3; --accent:#4f8cff; --accent2:#3b6fd4;
-  --ok:#3fb96a; --warn:#e0a23c; --err:#e05c5c; --radius:10px;
+  --dur:120ms; --ease:cubic-bezier(.2,.6,.2,1);
+  --bg:#f7f8fa; --surface:#ffffff; --surface2:#f1f3f6; --line:#e2e5ea; --line2:#cfd4dc;
+  --text:#3d4451; --text2:#1f242d; --muted:#8a93a3; --faint:#b4bac6;
+  --brand:#2563eb; --brand2:#1d4ed8; --brand-bg:#eff4ff;
+  --ok:#16a34a; --ok-bg:#ecfdf3; --warn:#b45309; --warn-bg:#fff7e6; --danger:#dc2626; --danger-bg:#fef2f2;
+  --shadow:0 4px 16px rgba(0,0,0,.12);
+  --mark:#fff1b8;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#141518; --surface:#1b1d22; --surface2:#22252b; --line:#2c3038; --line2:#3a3f49;
+    --text:#d6dae2; --text2:#f1f3f6; --muted:#8d95a3; --faint:#5e6572;
+    --brand:#5b8def; --brand2:#7aa3f5; --brand-bg:#1c2638;
+    --ok:#3fb96a; --ok-bg:#14261b; --warn:#e0a23c; --warn-bg:#2a2112; --danger:#ef6b6b; --danger-bg:#2d1717;
+    --shadow:0 4px 16px rgba(0,0,0,.5);
+    --mark:#4a3d12;
+    color-scheme:dark;
+  }
 }
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+html,body{height:100%}
+body{background:var(--bg);color:var(--text);font:13px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+.num,.tabular{font-variant-numeric:tabular-nums}
+svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;vertical-align:-3px}
+svg.i.sm{width:14px;height:14px}
+svg.i.lg{width:20px;height:20px}
+
+/* ===== 布局 ===== */
 #app{display:flex;min-height:100vh}
-/* 侧栏 */
-.side{width:220px;background:var(--panel);border-right:1px solid var(--border);padding:16px 0;flex-shrink:0;display:flex;flex-direction:column}
-.brand{padding:0 20px 16px;font-size:17px;font-weight:700;display:flex;align-items:center;gap:8px}
-.brand .logo{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--accent),#7c5cff);display:flex;align-items:center;justify-content:center;font-size:14px}
-.nav{flex:1}
-.nav a{display:flex;align-items:center;gap:10px;padding:10px 20px;color:var(--muted);text-decoration:none;border-left:3px solid transparent;cursor:pointer}
-.nav a:hover{color:var(--text);background:var(--panel2)}
-.nav a.on{color:var(--text);background:var(--panel2);border-left-color:var(--accent)}
-.side .foot{padding:12px 20px;font-size:12px;color:var(--muted);border-top:1px solid var(--border)}
-/* 主区 */
-.main{flex:1;padding:24px 28px;max-width:1100px}
-h1{font-size:20px;margin-bottom:4px}
-.sub{color:var(--muted);font-size:13px;margin-bottom:20px}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;margin-bottom:24px}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:16px}
-.card .num{font-size:26px;font-weight:700}
-.card .lbl{color:var(--muted);font-size:12px;margin-top:2px}
-/* 按钮/表单 */
-button{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer}
-button:hover{background:var(--accent2)}
-button.ghost{background:transparent;border:1px solid var(--border);color:var(--text)}
-button.ghost:hover{border-color:var(--accent);color:var(--accent)}
-button.danger{background:var(--err)}
-button:disabled{opacity:.5;cursor:not-allowed}
-input,select,textarea{background:var(--panel2);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:8px 12px;font-size:13px;width:100%}
-input:focus,textarea:focus,select:focus{outline:none;border-color:var(--accent)}
+.side{width:200px;flex-shrink:0;background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.brand{height:48px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);font-weight:600;font-size:14px;color:var(--text2)}
+.brand .logo{width:22px;height:22px;border-radius:4px;background:var(--brand);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0}
+.nav{flex:1;padding:8px 0;overflow:auto}
+.nav .grp{padding:12px 16px 4px;font-size:11px;color:var(--muted);text-transform:none;letter-spacing:.02em}
+.nav a{display:flex;align-items:center;gap:10px;height:34px;padding:0 12px 0 13px;margin:1px 8px;color:var(--text);border-radius:4px;border-left:2px solid transparent;cursor:pointer;text-decoration:none;transition:background var(--dur) var(--ease),color var(--dur) var(--ease)}
+.nav a svg{color:var(--muted);transition:color var(--dur) var(--ease)}
+.nav a:hover{background:var(--surface2)}
+.nav a.on{background:var(--brand-bg);color:var(--brand);border-left-color:var(--brand);font-weight:600}
+.nav a.on svg{color:var(--brand)}
+.side .foot{border-top:1px solid var(--line);padding:10px 16px;font-size:11px;color:var(--muted);line-height:1.5}
+.side .foot b{color:var(--text);font-weight:600}
+.main{flex:1;min-width:0;max-width:1080px;padding:0 32px 48px}
+
+/* ===== 页头：48px 工具栏，无横幅 ===== */
+.topbar{height:48px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);margin:0 -32px 20px;padding:0 32px;position:sticky;top:0;background:var(--bg);z-index:10}
+.topbar h1{font-size:14px;font-weight:600;color:var(--text2)}
+.topbar .sep{flex:1}
+.topbar .crumb{color:var(--muted);font-size:12px}
+.topbar .crumb a{color:var(--brand);cursor:pointer;text-decoration:none}
+
+/* ===== 按钮 ===== */
+button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:4px;border:1px solid var(--brand);background:var(--brand);color:#fff;cursor:pointer;font-size:13px;white-space:nowrap;transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease),color var(--dur) var(--ease)}
+button:hover{background:var(--brand2);border-color:var(--brand2)}
+button.ghost{background:var(--surface);color:var(--text);border-color:var(--line2)}
+button.ghost:hover{border-color:var(--brand);color:var(--brand);background:var(--surface)}
+button.danger{background:var(--surface);color:var(--danger);border-color:var(--line2)}
+button.danger:hover{border-color:var(--danger);background:var(--danger-bg)}
+button.sm{height:26px;padding:0 9px;font-size:12px}
+.topbar select{height:30px;width:auto;min-width:140px;max-width:220px}
+.topbar button{height:30px}
+.topbar button.icon-only{width:30px;padding:0;justify-content:center}
+button.icon{width:30px;padding:0;justify-content:center}
+button:disabled{opacity:.45;cursor:not-allowed;pointer-events:none}
+button.on{background:var(--brand-bg);color:var(--brand);border-color:var(--brand)}
+
+/* ===== 表单 ===== */
+input,select,textarea{background:var(--surface);border:1px solid var(--line2);border-radius:4px;height:30px;padding:0 10px;font-size:13px;width:100%;color:var(--text2);transition:border-color var(--dur) var(--ease)}
+textarea{height:auto;padding:8px 10px;resize:vertical;line-height:1.5}
+input:hover,select:hover,textarea:hover{border-color:var(--faint)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand)}
+input::placeholder,textarea::placeholder{color:var(--faint)}
+input[type=checkbox]{width:14px;height:14px;margin:0;accent-color:var(--brand)}
+select{padding-right:26px;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a93a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 8px center}
 label{display:block;font-size:12px;color:var(--muted);margin:12px 0 4px}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-/* 列表 */
-.list{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
-.item{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border)}
+label.ck{display:flex;align-items:center;gap:8px;margin:10px 0 0;cursor:pointer;color:var(--text)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row .grow{flex:1;min-width:0}
+.field{display:grid;grid-template-columns:120px 1fr;gap:0 12px;align-items:center;margin:8px 0}
+.field>label{margin:0}
+.hint{font-size:11px;color:var(--muted);margin-top:4px}
+
+/* ===== 分组 / 表格行（替代卡片嵌套）===== */
+.section{margin-bottom:24px}
+.section>.head{display:flex;align-items:center;gap:10px;height:36px;margin-bottom:8px}
+.section>.head h2{font-size:13px;font-weight:600;color:var(--text2)}
+.section>.head .count{font-size:12px;color:var(--muted)}
+.section>.head .sep{flex:1}
+.list{background:var(--surface);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.item{display:flex;align-items:center;gap:12px;min-height:44px;padding:8px 14px;border-bottom:1px solid var(--line);transition:background var(--dur) var(--ease)}
 .item:last-child{border-bottom:none}
-.item:hover{background:var(--panel2)}
+.item:hover{background:var(--surface2)}
+.item.click{cursor:pointer}
 .item .grow{flex:1;min-width:0}
-.item .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.item .meta{font-size:12px;color:var(--muted)}
-.badge{font-size:11px;padding:2px 8px;border-radius:20px;flex-shrink:0}
-.badge.ready{background:rgba(63,185,106,.15);color:var(--ok)}
-.badge.queued{background:rgba(224,162,60,.15);color:var(--warn)}
-.badge.failed{background:rgba(224,92,92,.15);color:err}
-.badge.processing{background:rgba(79,140,255,.15);color:var(--accent)}
-/* 检索结果 */
-.hit{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;margin-bottom:10px}
-.hit .doc{font-weight:600;margin-bottom:6px}
-.hit .chunk{background:var(--panel2);border-radius:8px;padding:10px 12px;margin-top:6px;font-size:13px;color:#c6ccd8}
-.hit .src{font-size:11px;color:var(--muted);margin-top:4px}
-mark{background:rgba(224,162,60,.3);color:var(--text);border-radius:3px;padding:0 2px}
-.empty{color:var(--muted);text-align:center;padding:40px;font-size:13px}
-.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px 20px;font-size:13px;z-index:99;box-shadow:0 4px 20px rgba(0,0,0,.4)}
-.toast.err{border-color:var(--err);color:var(--err)}
-.upload-zone{border:2px dashed var(--border);border-radius:var(--radius);padding:32px;text-align:center;color:var(--muted);cursor:pointer;margin-bottom:16px}
-.upload-zone:hover,.upload-zone.drag{border-color:var(--accent);color:var(--accent)}
-.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:50}
-.modal{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:24px;width:420px;max-width:92vw}
-.modal h2{font-size:16px;margin-bottom:8px}
-@media(max-width:720px){.side{width:64px}.brand span,.nav a span,.side .foot{display:none}.main{padding:16px}}
+.item .name{font-size:13px;font-weight:600;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:6px}
+.item .name svg{color:var(--muted)}
+.item .meta{font-size:12px;color:var(--muted);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .actions{display:flex;gap:6px;opacity:0;transition:opacity var(--dur) var(--ease)}
+.item:hover .actions,.item:focus-within .actions{opacity:1}
+@media (hover:none){.item .actions{opacity:1}}
+.item .stat{width:92px;text-align:right;font-size:12px;color:var(--muted);flex-shrink:0}
+.empty{color:var(--muted);text-align:center;padding:36px 16px;font-size:12px}
+.empty svg{display:block;margin:0 auto 8px;width:24px;height:24px;color:var(--faint)}
+
+/* ===== 指标行（总览）：表格化、tabular-nums ===== */
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:4px;background:var(--surface);overflow:hidden;margin-bottom:20px}
+.metric{padding:12px 16px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.metric:nth-child(4n){border-right:none}
+.metric:nth-last-child(-n+4){border-bottom:none}
+.metric .lbl{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.metric .lbl svg{color:var(--muted)}
+.metric .val{font-size:20px;font-weight:600;color:var(--text2);margin-top:2px;font-variant-numeric:tabular-nums}
+.metric .val.ok{color:var(--ok)}.metric .val.warn{color:var(--warn)}.metric .val.err{color:var(--danger)}.metric .val.off{color:var(--faint)}
+.metric .sub{font-size:11px;color:var(--muted);margin-top:1px}
+
+/* ===== 状态徽标（无 emoji，小方点 + 文字）===== */
+.badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;height:20px;padding:0 7px;border-radius:3px;border:1px solid transparent;white-space:nowrap;font-weight:500}
+.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.badge.ready{color:var(--ok);background:var(--ok-bg)}
+.badge.queued,.badge.processing{color:var(--warn);background:var(--warn-bg)}
+.badge.processing{color:var(--brand);background:var(--brand-bg)}
+.badge.failed{color:var(--danger);background:var(--danger-bg)}
+.badge.plain{color:var(--muted);background:var(--surface2);border-color:var(--line)}
+.badge.plain::before{display:none}
+.badge.role{color:var(--brand);background:var(--brand-bg)}
+.badge.role::before{display:none}
+.badge.pri{color:var(--text);background:var(--surface2);border-color:var(--line2)}
+.badge.pri::before{display:none}
+
+/* ===== 检索 ===== */
+.searchbar{display:flex;gap:8px;margin-bottom:16px}
+.searchbar .box{flex:1;position:relative}
+.searchbar .box svg{position:absolute;left:10px;top:8px;color:var(--muted)}
+.searchbar input{height:34px;padding-left:32px;font-size:14px}
+.searchbar select{width:180px;height:34px}
+.searchbar button{height:34px}
+.hit{background:var(--surface);border:1px solid var(--line);border-radius:4px;margin-bottom:8px;overflow:hidden}
+.hit .top{display:flex;align-items:center;gap:10px;height:36px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--surface2)}
+.hit .top .doc{font-size:13px;font-weight:600;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.hit .top .col{font-size:11px;color:var(--muted)}
+.hit .chunk{padding:10px 12px;font-size:13px;color:var(--text);line-height:1.65;border-bottom:1px solid var(--line);display:flex;gap:12px}
+.hit .chunk:last-child{border-bottom:none}
+.hit .chunk .seq{font-size:11px;color:var(--faint);width:36px;flex-shrink:0;padding-top:2px;font-variant-numeric:tabular-nums}
+.hit .chunk .score{font-size:11px;color:var(--faint);margin-left:6px;font-variant-numeric:tabular-nums}
+.hit .chunk pre{white-space:pre-wrap;word-break:break-word;font:inherit;margin:0;flex:1}
+mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
+.results-head{display:flex;align-items:center;height:32px;font-size:12px;color:var(--muted);margin-bottom:8px}
+.results-head b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+
+/* ===== 上传区 ===== */
+.upload{border:1px dashed var(--line2);border-radius:4px;padding:18px;display:flex;align-items:center;gap:14px;cursor:pointer;margin-bottom:16px;transition:border-color var(--dur) var(--ease),background var(--dur) var(--ease);background:var(--surface)}
+.upload:hover,.upload.drag{border-color:var(--brand);background:var(--brand-bg)}
+.upload .ic{width:36px;height:36px;border-radius:4px;background:var(--surface2);display:flex;align-items:center;justify-content:center;color:var(--muted)}
+.upload:hover .ic,.upload.drag .ic{color:var(--brand)}
+.upload .t{font-size:13px;font-weight:600;color:var(--text2)}
+.upload .d{font-size:12px;color:var(--muted)}
+.upload .sep{flex:1}
+.upload kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid var(--line2);border-radius:3px;padding:2px 5px;color:var(--muted);background:var(--surface2)}
+
+/* ===== 设置 ===== */
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:4px}
+.panel .ph{display:flex;align-items:center;gap:10px;height:40px;padding:0 14px;border-bottom:1px solid var(--line)}
+.panel .ph h2{font-size:13px;font-weight:600;color:var(--text2);flex:1}
+.panel .ph .desc{font-size:11px;color:var(--muted)}
+.panel .pb{padding:4px 14px 14px}
+.panel .pb .row{margin-top:12px}
+.status{font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:6px}
+.status.ok{color:var(--ok)}.status.err{color:var(--danger)}.status.warn{color:var(--warn)}
+.status .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+
+/* ===== 弹层（唯一允许阴影的层；直角、直显）===== */
+.modal-bg{position:fixed;inset:0;background:rgba(15,17,21,.45);display:flex;align-items:flex-start;justify-content:center;padding-top:10vh;z-index:50;animation:fade var(--dur) var(--ease)}
+.modal{background:var(--surface);border:1px solid var(--line);border-radius:4px;width:440px;max-width:92vw;max-height:80vh;overflow:auto;box-shadow:var(--shadow);animation:rise var(--dur) var(--ease)}
+.modal .mh{display:flex;align-items:center;height:44px;padding:0 16px;border-bottom:1px solid var(--line)}
+.modal .mh h2{font-size:14px;font-weight:600;color:var(--text2);flex:1}
+.modal .mb{padding:6px 16px 16px}
+.modal .mf{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line);background:var(--surface2)}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes rise{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
+
+/* ===== Toast ===== */
+#toasts{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;z-index:99;align-items:center}
+.toast{background:var(--surface);border:1px solid var(--line2);border-left:2px solid var(--brand);border-radius:4px;padding:8px 14px;font-size:12px;color:var(--text2);box-shadow:var(--shadow);animation:rise var(--dur) var(--ease)}
+.toast.err{border-left-color:var(--danger);color:var(--danger)}
+.toast.ok{border-left-color:var(--ok)}
+.toast.out{opacity:0;transition:opacity var(--dur) var(--ease)}
+
+/* ===== 会话消息 ===== */
+.msg{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.msg:last-child{border-bottom:none}
+.msg .who{width:52px;flex-shrink:0;font-size:11px;color:var(--muted);padding-top:2px}
+.msg .who.user{color:var(--brand)}
+.msg .body{flex:1;white-space:pre-wrap;word-break:break-word;color:var(--text2)}
+.chunkbox{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.chunkbox:last-child{border-bottom:none}
+.chunkbox .n{font-size:11px;color:var(--faint);margin-right:8px;font-variant-numeric:tabular-nums}
+.chunkbox pre{white-space:pre-wrap;word-break:break-word;font:inherit;color:var(--text2)}
+.preview{font-size:12px;color:var(--text);background:var(--surface2);border:1px solid var(--line);border-radius:4px;padding:8px 10px;max-height:180px;overflow:auto;white-space:pre-wrap;margin-top:10px;line-height:1.5}
+.preview.muted{color:var(--muted)}
+
+/* ===== 骨架 / 进入动效 ===== */
+.view{animation:enter var(--dur) var(--ease)}
+@keyframes enter{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
+.skel{height:44px;background:var(--surface2);border-radius:4px;margin-bottom:8px;animation:pulse 1.2s ease infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+
+/* ===== 窄屏：侧栏转底部 tab ===== */
+@media (max-width:720px){
+  .side{width:56px}
+  .brand span,.nav a span,.nav .grp,.side .foot{display:none}
+  .nav a{justify-content:center;padding:0;margin:2px 8px;border-left:none;border-radius:4px}
+  .nav a.on{border-left:none}
+  .main{padding:0 16px 40px}
+  .topbar{margin:0 -16px 16px;padding:0 16px}
+  .metrics{grid-template-columns:repeat(2,1fr)}
+  .metric:nth-child(2n){border-right:none}
+  .metric:nth-last-child(-n+4){border-bottom:1px solid var(--line)}
+  .metric:nth-last-child(-n+2){border-bottom:none}
+  .item .actions{opacity:1;flex-wrap:wrap}
+  .field{grid-template-columns:1fr}
+  .upload .sep{display:none}
+}
+@media (max-width:480px){
+  #app{flex-direction:column}
+  .side{width:auto;height:auto;position:fixed;bottom:0;left:0;right:0;flex-direction:row;border-right:none;border-top:1px solid var(--line);z-index:20}
+  .brand{display:none}
+  .nav{display:flex;flex:1;padding:4px}
+  .nav a{flex:1;height:44px;margin:0}
+  .main{padding-bottom:80px}
+}
 </style>
 </head>
 <body>
@@ -76,27 +250,72 @@ mark{background:rgba(224,162,60,.3);color:var(--text);border-radius:3px;padding:
   <aside class="side">
     <div class="brand"><div class="logo">儒</div><span>儒牛知识库</span></div>
     <nav class="nav">
-      <a data-view="overview" class="on">📊 <span>总览</span></a>
-      <a data-view="collections">📚 <span>知识库</span></a>
-      <a data-view="documents">📄 <span>文档</span></a>
-      <a data-view="search">🔍 <span>检索</span></a>
-      <a data-view="sources">📁 <span>抓取源</span></a>
-      <a data-view="memory">🧠 <span>记忆·会话</span></a>
-      <a data-view="settings">⚙️ <span>设置</span></a>
-      <a data-view="users" id="navUsers" style="display:none">👥 <span>用户</span></a>
+      <a data-view="overview" class="on" title="总览"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span>总览</span></a>
+      <a data-view="search" title="检索"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>检索</span></a>
+      <div class="grp">内容</div>
+      <a data-view="collections" title="知识库"><svg class="i" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span>知识库</span></a>
+      <a data-view="documents" title="文档"><svg class="i" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg><span>文档</span></a>
+      <a data-view="sources" title="抓取源"><svg class="i" viewBox="0 0 24 24"><path d="M12 2v4"/><path d="M6 8v4"/><path d="M18 8v4"/><path d="M6 12a6 6 0 0 0 12 0"/><path d="M12 12v8"/><path d="M8 20h8"/></svg><span>抓取源</span></a>
+      <a data-view="memory" title="记忆·会话"><svg class="i" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.5-3 5.7V17a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-2.3C6.2 13.5 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg><span>记忆·会话</span></a>
+      <div class="grp">系统</div>
+      <a data-view="users" id="navUsers" style="display:none" title="用户"><svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>用户</span></a>
+      <a data-view="settings" title="设置"><svg class="i" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>设置</span></a>
     </nav>
-    <div class="foot" id="foot">v—</div>
-    <div class="foot" id="whoami" style="margin-top:4px"></div>
+    <div class="foot"><b id="foot">—</b><div id="whoami"></div></div>
   </aside>
   <main class="main" id="main"></main>
 </div>
 <input type="file" id="fileInput" multiple style="display:none" accept=".pdf,.docx,.pptx,.xlsx,.epub,.txt,.md,.html,.htm,.json,.csv,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp">
+<div id="toasts"></div>
 <script>
 "use strict";
 // API base 随网关前缀自适应：飞牛统一网关下页面在 /app/<name>/ 下，
 // fetch 绝对路径 /api/... 会打到网关根路径 → 404；直连 socket 时 pathname 为 /api/... 或 /。
 const API = (location.pathname.match(/^\/app\/[^/]+/) || [""])[0] + "/api";
 let state = { view: "overview", collectionId: null, token: localStorage.getItem("runiukb_token") || "" };
+
+// ---------- 图标（内联 Lucide 线性，24 网格 1.75px）----------
+const IC = {
+  plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
+  refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+  pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  pin: '<line x1="12" x2="12" y1="17" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>',
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+  message: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+  sheet: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+  slides: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v3"/><path d="M8 21h8"/><path d="M7 9h6"/><path d="M7 12h4"/>',
+  bookopen: '<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'
+};
+// 按扩展名/来源选图标（纯视觉，不承载语义）
+const EXT_IC = {pdf:"file", doc:"file", docx:"file", txt:"file", md:"file", ppt:"slides", pptx:"slides", xls:"sheet", xlsx:"sheet", csv:"sheet", epub:"bookopen", html:"code", htm:"code", jpg:"scan", jpeg:"scan", png:"scan", webp:"scan", gif:"scan", bmp:"scan", tiff:"scan"};
+function docIcon(d) {
+  if (d && d.source === "web") return "globe";
+  const m = /\.([a-z0-9]+)$/i.exec((d && d.filename) || "");
+  return (m && EXT_IC[m[1].toLowerCase()]) || "file";
+}
+function ic(name, cls) { return '<svg class="i' + (cls ? " " + cls : "") + '" viewBox="0 0 24 24">' + (IC[name] || IC.file) + "</svg>"; }
 
 // ---------- API ----------
 async function api(path, opts = {}) {
@@ -111,51 +330,16 @@ async function api(path, opts = {}) {
   return obj;
 }
 function toast(msg, isErr) {
+  const box = document.getElementById("toasts");
   const t = document.createElement("div");
-  t.className = "toast" + (isErr ? " err" : "");
+  t.className = "toast" + (isErr ? " err" : " ok");
   t.textContent = msg;
-  document.body.appendChild(t);
-  setTimeout(() => t.remove(), 2600);
+  box.appendChild(t);
+  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 160); }, isErr ? 3600 : 2200);
 }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function fmtSize(n) { n = Number(n) || 0; if (n < 1024) return n + " B"; if (n < 1048576) return (n/1024).toFixed(1) + " KB"; return (n/1048576).toFixed(1) + " MB"; }
-function fmtTime(s) { if (!s) return "—"; try { return new Date(s.replace(" ", "T") + "Z").toLocaleString("zh-CN"); } catch(e) { return s; } }
-
-// ---------- 视图 ----------
-const views = {};
-
-views.sources = async () => {
-  const [cols, r, fr] = await Promise.all([api("/collections"), api("/sources"), api("/folders")]);
-  const items = r.items || [], folders = fr.roots || [];
-  return `
-    <h1>抓取源</h1><div class="sub">多源自动同步：支持飞牛已授权目录增量扫描，以及网站 URL 定期抓取（同站 BFS，默认拦截内网防 SSRF）</div>
-    <div class="row" style="margin-bottom:16px">
-      <button onclick="newSource('','folder')">＋ 新建目录源</button>
-      <button onclick="newSource('','web')">🌐 新建网站源</button>
-      <button class="ghost" onclick="render()">🔄 刷新</button>
-      <span style="font-size:12px;color:var(--muted)">已授权目录 ${folders.length} 个${fr.available ? "" : " · <span style='color:var(--warn)'>飞牛 API 不可用，回退环境变量</span>"}</span>
-    </div>
-    <div class="list">${items.length ? items.map(s => {
-      const isWeb = s.kind === "web";
-      const extra = isWeb ? ` · 深度 ${s.depth ?? 1} / 上限 ${s.max_pages ?? 20} 页${s.allow_private ? " · 允许内网" : ""}` : "";
-      return `
-      <div class="item">
-        <div class="grow">
-          <div class="name">${isWeb ? "🌐 " : "📂 "}${esc(s.label || s.path)}</div>
-          <div class="meta">${esc(s.path)} → ${esc((cols.items.find(c => c.id === s.collection_id)||{}).name || "#"+s.collection_id)} · ${s.file_count} ${isWeb ? "页" : "文件"}${extra} · ${s.interval_sec ? "每 " + fmtInterval(s.interval_sec) : "手动触发"} · 上次 ${fmtTime(s.last_scan_at)}${s.last_error ? " · <span style='color:var(--err)'>"+esc(s.last_error)+"</span>" : ""}${s.enabled ? "" : " · <span style='color:var(--warn)'>已暂停</span>"}</div>
-        </div>
-        <button class="ghost" onclick="scanSource(${s.id})" ${s.enabled ? "" : "disabled"}>立即扫描</button>
-        <button class="ghost" onclick="toggleSource(${s.id},${s.enabled ? 0 : 1})">${s.enabled ? "暂停" : "启用"}</button>
-        <button class="ghost" onclick="editSource(${s.id})">编辑</button>
-        <button class="danger" onclick="delSource(${s.id},'${esc(s.path)}')">删除</button>
-      </div>`;
-    }).join("") : '<div class="empty">还没有抓取源。点「新建目录源」或「新建网站源」开始</div>'}</div>
-    <div class="list" style="padding:16px;margin-top:16px">
-      <div style="font-size:13px;margin-bottom:8px">📂 当前已授权目录（点击快速创建）</div>
-      ${folders.length ? folders.map(f => `<div class="item"><div class="grow"><div class="name" style="font-weight:500;font-size:13px">${esc(f.label || f.path)}</div><div class="meta">${esc(f.path)}${f.readable ? "" : " · <span style='color:var(--err)'>无读权限</span>"}</div></div><button class="ghost" onclick="newSource('${esc(f.path)}','folder')">＋ 建源</button></div>`).join("") : '<div class="empty">' + esc(fr.hint || "暂无。请在飞牛「文件管理」里对本应用授权文件夹") + '</div>'}
-    </div>`;
-};
-
+function fmtTime(s) { if (!s) return "—"; try { return new Date(s.replace(" ", "T") + "Z").toLocaleString("zh-CN", {hour12: false}); } catch(e) { return s; } }
 function fmtInterval(sec) {
   sec = Number(sec) || 0;
   if (!sec) return "手动";
@@ -164,6 +348,57 @@ function fmtInterval(sec) {
   if (sec % 60 === 0) return (sec/60) + " 分钟";
   return sec + " 秒";
 }
+// 页头工具栏（48px，无横幅）
+function topbar(title, right, crumb) {
+  return `<div class="topbar">${crumb || ""}<h1>${title}</h1><div class="sep"></div>${right || ""}</div>`;
+}
+const STATUS_TXT = {ready:"就绪", queued:"排队", failed:"失败", processing:"处理中", empty:"无内容"};
+const STATUS_CLS = {ready:"ready", queued:"queued", failed:"failed", processing:"processing", empty:"plain"};
+function badge(status) { return `<span class="badge ${STATUS_CLS[status] || "plain"}">${STATUS_TXT[status] || esc(status)}</span>`; }
+// 就绪但 0 分块 = 解析后没有可检索正文（扫描件未 OCR / 空文档），单独标注，避免误导
+function docBadge(d) { return badge(d.status === "ready" && !(d.chunk_count > 0) ? "empty" : d.status); }
+function emptyBox(text) { return `<div class="empty">${ic("inbox", "lg")}${text}</div>`; }
+function btn(icon, label, attrs, cls) { return `<button class="${cls || ""}" ${attrs}>${icon ? ic(icon, "sm") : ""}${label ? "<span>" + label + "</span>" : ""}</button>`; }
+function ghost(icon, label, attrs) { return btn(icon, label, attrs, "ghost"); }
+function danger(label, attrs) { return btn("", label, attrs, "danger sm"); }
+function skeleton(n) { return `<div class="view">${Array.from({length: n || 4}, () => '<div class="skel"></div>').join("")}</div>`; }
+
+// ---------- 视图 ----------
+const views = {};
+
+views.sources = async () => {
+  const [cols, r, fr] = await Promise.all([api("/collections"), api("/sources"), api("/folders")]);
+  const items = r.items || [], folders = fr.roots || [];
+  state.folders = folders.map(f => f.path);
+  const colName = id => (cols.items.find(c => c.id === id) || {}).name || "#" + id;
+  return `<div class="view">
+    ${topbar("抓取源", ghost("refresh", "刷新", 'onclick="render()"') + ghost("folder", "目录源", 'onclick="newSource(\'\',\'folder\')"') + btn("globe", "网站源", 'onclick="newSource(\'\',\'web\')"'))}
+    <div class="section"><div class="head"><h2>同步任务</h2><span class="count num">${items.length}</span><span class="sep"></span><span class="hint">${fr.available ? "飞牛授权目录可用" : "<span class='status warn'><span class='dot'></span>飞牛 API 不可用，回退环境变量</span>"}</span></div>
+    <div class="list">${items.length ? items.map(s => {
+      const isWeb = s.kind === "web";
+      const webExtra = `深度 ${s.depth ?? 1} · 上限 ${s.max_pages ?? 20} 页${s.allow_private ? " · 允许内网" : ""}`;
+      const dirExtra = s.recursive ? "递归" : "仅顶层";
+      const extra = isWeb ? webExtra : dirExtra;
+      return `
+      <div class="item">
+        ${ic(isWeb ? "globe" : "folder")}
+        <div class="grow">
+          <div class="name">${esc(s.label || s.path)}${s.enabled ? "" : '<span class="badge plain">已暂停</span>'}${s.last_error ? '<span class="badge failed" title="' + esc(s.last_error) + '">上次出错</span>' : ""}</div>
+          <div class="meta"><span class="mono">${esc(s.path)}</span> · → ${esc(colName(s.collection_id))} · ${s.file_count} ${isWeb ? "页" : "文件"} · ${extra} · ${s.interval_sec ? "每 " + fmtInterval(s.interval_sec) : "手动"} · 上次 ${fmtTime(s.last_scan_at)}${s.last_error ? " · <span style='color:var(--danger)'>" + esc(s.last_error) + "</span>" : ""}</div>
+        </div>
+        <div class="actions">
+          ${ghost("play", "扫描", `onclick="scanSource(${s.id})" ${s.enabled ? "" : "disabled"}`)}
+          ${ghost("", s.enabled ? "暂停" : "启用", `onclick="toggleSource(${s.id},${s.enabled ? 0 : 1})"`)}
+          ${ghost("pencil", "", `onclick="editSource(${s.id})" title="编辑"`)}
+          ${danger("删除", `onclick="delSource(${s.id},'${esc(s.path)}')"`)}
+        </div>
+      </div>`;
+    }).join("") : emptyBox("还没有抓取源。点右上「目录源」或「网站源」开始")}</div></div>
+    <div class="section"><div class="head"><h2>飞牛已授权目录</h2><span class="count num">${folders.length}</span><span class="hint">点击「建源」快速创建增量同步</span></div>
+    <div class="list">${folders.length ? folders.map(f => `<div class="item">${ic("folder")}<div class="grow"><div class="name" style="font-weight:500">${esc(f.label || f.path)}</div><div class="meta"><span class="mono">${esc(f.path)}</span>${f.readable ? "" : " · <span style='color:var(--danger)'>无读权限</span>"}</div></div><div class="actions">${ghost("plus", "建源", `onclick="newSource('${esc(f.path)}','folder')"`)}</div></div>`).join("") : `<div class="empty" style="text-align:left;padding:14px">${esc(fr.hint || "暂无。请在飞牛「文件管理」里对本应用授权文件夹")}</div>`}</div></div>
+  </div>`;
+};
+
 function toggleSourceKind() {
   const isWeb = document.getElementById("mKind").value === "web";
   document.getElementById("mFolderBox").style.display = isWeb ? "none" : "block";
@@ -175,28 +410,31 @@ function newSource(path, kind) {
     const cols = r.items || [];
     showModal(k === "web" ? "新建网站抓取源" : "新建目录抓取源", `
       <label>目标知识库</label><select id="mCol">${cols.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
-      <label>抓取源类型</label><select id="mKind" onchange="toggleSourceKind()">
-        <option value="folder" ${k==="folder"?"selected":""}>📂 授权本地目录</option>
-        <option value="web" ${k==="web"?"selected":""}>🌐 网站 URL（BFS 同站抓取）</option>
+      <label>类型</label><select id="mKind" onchange="toggleSourceKind()">
+        <option value="folder" ${k==="folder"?"selected":""}>本地授权目录（增量扫描）</option>
+        <option value="web" ${k==="web"?"selected":""}>网站 URL（同站 BFS 抓取）</option>
       </select>
       <div id="mFolderBox" style="display:${k==="web"?"none":"block"}">
         <label>授权目录</label><input id="mPath" value="${esc(path || "")}" placeholder="/vol1/1000/我的文档" list="folderList">
         <datalist id="folderList">${(state.folders||[]).map(f => `<option value="${esc(f)}">`).join("")}</datalist>
-        <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="mRecursive" checked style="width:auto"> 递归子目录</label>
+        <label class="ck"><input type="checkbox" id="mRecursive" checked> 递归子目录</label>
       </div>
       <div id="mWebBox" style="display:${k==="web"?"block":"none"}">
-        <label>起始网址（http/https）</label><input id="mUrl" value="${esc(k==="web"?(path||""):"")}" placeholder="https://docs.example.com/">
+        <label>起始网址</label><input id="mUrl" value="${esc(k==="web"?(path||""):"")}" placeholder="https://docs.example.com/">
         <div class="row" style="margin-top:8px">
-          <div class="grow"><label>抓取深度（0=仅本页，≤2）</label><input id="mDepth" type="number" min="0" max="2" value="1"></div>
-          <div class="grow"><label>最大页数（≤100）</label><input id="mMaxPages" type="number" min="1" max="100" value="20"></div>
+          <div class="grow"><label>抓取深度（0 = 仅本页）</label><input id="mDepth" type="number" min="0" max="2" value="1"></div>
+          <div class="grow"><label>最大页数</label><input id="mMaxPages" type="number" min="1" max="100" value="20"></div>
         </div>
-        <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="mAllowPrivate" style="width:auto"> 允许访问局域网/内网地址（谨慎开启）</label>
+        <label class="ck"><input type="checkbox" id="mAllowPrivate"> 允许访问局域网 / 内网地址</label>
+        <div class="hint">默认拦截内网与回环地址以防 SSRF；仅信任的站点开启。</div>
       </div>
       <label>标签（可选）</label><input id="mLabel" placeholder="如：产品文档">
       <label>扫描间隔</label><select id="mInterval">
         <option value="0">仅手动扫描</option><option value="300">5 分钟</option><option value="900">15 分钟</option><option value="3600" selected>1 小时</option><option value="21600">6 小时</option><option value="86400">24 小时</option>
-      </select>
-      <div class="row" style="margin-top:16px"><button onclick="submitSource()">创建</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+      </select>`, [
+      ghost("", "取消", 'onclick="hideModal()"'),
+      btn("check", "创建", 'onclick="submitSource()"')
+    ]);
   });
 }
 function editSource(id) {
@@ -205,17 +443,15 @@ function editSource(id) {
     if (!s) { toast("抓取源不存在", true); return; }
     const isWeb = s.kind === "web";
     showModal(isWeb ? "编辑网站抓取源" : "编辑目录抓取源", `
-      <label>标签</label><input id="mLabel" value="${esc(s.label)}">
-      <label>扫描间隔</label><select id="mInterval">
-        ${[0,300,900,3600,21600,86400].map(v => `<option value="${v}" ${v===s.interval_sec?"selected":""}>${fmtInterval(v)}</option>`).join("")}
-      </select>
+      <div class="field"><label>标签</label><input id="mLabel" value="${esc(s.label)}"></div>
+      <div class="field"><label>扫描间隔</label><select id="mInterval">${[0,300,900,3600,21600,86400].map(v => `<option value="${v}" ${v===s.interval_sec?"selected":""}>${fmtInterval(v)}</option>`).join("")}</select></div>
       ${isWeb ? `
-      <div class="row" style="margin-top:8px">
-        <div class="grow"><label>抓取深度（0-2）</label><input id="mDepth" type="number" min="0" max="2" value="${s.depth ?? 1}"></div>
-        <div class="grow"><label>最大页数（1-100）</label><input id="mMaxPages" type="number" min="1" max="100" value="${s.max_pages ?? 20}"></div>
-      </div>` : `
-      <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="mRecursive" ${s.recursive?"checked":""} style="width:auto"> 递归子目录</label>`}
-      <div class="row" style="margin-top:16px"><button onclick="submitEditSource(${s.id},'${isWeb?"web":"folder"}')">保存</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+      <div class="field"><label>抓取深度</label><input id="mDepth" type="number" min="0" max="2" value="${s.depth ?? 1}"></div>
+      <div class="field"><label>最大页数</label><input id="mMaxPages" type="number" min="1" max="100" value="${s.max_pages ?? 20}"></div>` : `
+      <div class="field"><label>子目录</label><label class="ck" style="margin:0"><input type="checkbox" id="mRecursive" ${s.recursive?"checked":""}> 递归子目录</label></div>`}`, [
+      ghost("", "取消", 'onclick="hideModal()"'),
+      btn("check", "保存", `onclick="submitEditSource(${s.id},'${isWeb?"web":"folder"}')"`)
+    ]);
   });
 }
 async function submitSource() {
@@ -280,42 +516,40 @@ views.memory = async () => {
   const [cols, m, t] = await Promise.all([api("/collections"), api("/memories"), api("/threads")]);
   const mems = m.items || [], threads = t.items || [];
   state.threads = threads;
-  return `
-    <h1>记忆 · 会话</h1><div class="sub">记忆供 AI 助手长期引用（fact / preference / note）；会话线程供 CLI / MCP 客户端保存多轮对话</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
-      <div class="list" style="padding:16px">
-        <div class="row" style="justify-content:space-between;margin-bottom:8px"><b style="font-size:14px">🧠 记忆 <span style="color:var(--muted);font-weight:400">${mems.length}</span></b><button onclick="newMemory()">＋ 记</button></button></div>
-        ${mems.length ? mems.map(x => `
-          <div class="item" style="padding:10px 0">
-            <div class="grow">
-              <div style="font-size:13px">${x.pinned ? "📌 " : ""}${esc(x.content)}</div>
-              <div class="meta">${x.kind} · ${esc((cols.items.find(c => c.id === x.collection_id)||{}).name || "全局")} · ${fmtTime(x.updated_at)}${x.source ? " · 来自 " + esc(x.source) : ""}</div>
-            </div>
-            <button class="ghost" onclick="pinMemory(${x.id},${x.pinned?0:1})">${x.pinned?"取消置顶":"置顶"}</button>
-            <button class="danger" onclick="delMemory(${x.id})">删除</button>
-          </div>`).join("") : '<div class="empty">暂无记忆</div>'}
-      </div>
-      <div class="list" style="padding:16px">
-      <div class="row" style="justify-content:space-between;margin-bottom:8px"><b style="font-size:14px">💬 会话 <span style="color:var(--muted);font-weight:400">${threads.length}</span></b><button onclick="newThread()">＋ 新会话</button></div>
-      ${threads.length ? threads.map(x => `
-        <div class="item" style="padding:10px 0">
-          <div class="grow">
-            <div class="name" style="font-size:13px">${esc(x.title || "（未命名）")}</div>
-            <div class="meta">${x.message_count} 条消息 · ${fmtTime(x.updated_at)}</div>
-          </div>
-          <button class="ghost" onclick="openThread(${x.id})">打开</button>
-          <button class="danger" onclick="delThread(${x.id})">删除</button>
-        </div>`).join("") : '<div class="empty">暂无会话</div>'}
-      </div>
-    </div>`;
+  const colName = id => (cols.items.find(c => c.id === id) || {}).name || "全局";
+  return `<div class="view">
+    ${topbar("记忆 · 会话", ghost("message", "新会话", 'onclick="newThread()"') + btn("plus", "记一条", 'onclick="newMemory()"'))}
+    <div class="section"><div class="head"><h2>记忆</h2><span class="count num">${mems.length}</span><span class="hint">fact / preference / note，供 AI 助手长期引用；置顶优先召回</span></div>
+    <div class="list">${mems.length ? mems.map(x => `
+      <div class="item">
+        ${ic(x.pinned ? "pin" : "book")}
+        <div class="grow">
+          <div class="name" style="font-weight:500;white-space:normal;line-height:1.5">${esc(x.content)}</div>
+          <div class="meta"><span class="badge plain">${x.kind}</span> ${esc(colName(x.collection_id))} · ${fmtTime(x.updated_at)}${x.source ? " · 来自 " + esc(x.source) : ""}</div>
+        </div>
+        <div class="actions">
+          ${ghost("pin", x.pinned ? "取消置顶" : "置顶", `onclick="pinMemory(${x.id},${x.pinned?0:1})"`)}
+          ${danger("删除", `onclick="delMemory(${x.id})"`)}
+        </div>
+      </div>`).join("") : emptyBox("暂无记忆")}</div></div>
+    <div class="section"><div class="head"><h2>会话线程</h2><span class="count num">${threads.length}</span><span class="hint">供 CLI / MCP 客户端保存多轮对话</span></div>
+    <div class="list">${threads.length ? threads.map(x => `
+      <div class="item click" onclick="openThread(${x.id})">
+        ${ic("message")}
+        <div class="grow"><div class="name">${esc(x.title || "（未命名）")}</div><div class="meta">${esc(colName(x.collection_id))} · ${x.message_count} 条消息 · ${fmtTime(x.updated_at)}</div></div>
+        <div class="actions">${ghost("arrowRight", "打开", `onclick="event.stopPropagation();openThread(${x.id})"`)}${danger("删除", `onclick="event.stopPropagation();delThread(${x.id})"`)}</div>
+      </div>`).join("") : emptyBox("暂无会话")}</div></div>
+  </div>`;
 };
 function newMemory() {
   api("/collections").then(r => {
     showModal("新增记忆", `
       <label>内容</label><textarea id="mContent" rows="3" placeholder="如：用户偏好简洁中文回复"></textarea>
-      <label>类型</label><select id="mKind"><option value="fact">事实 fact</option><option value="preference">偏好 preference</option><option value="note">笔记 note</option></select>
-      <label>归属知识库（可选）</label><select id="mCol"><option value="">全局</option>${(r.items||[]).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
-      <div class="row" style="margin-top:16px"><button onclick="submitMemory()">保存</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+      <div class="row"><div class="grow"><label>类型</label><select id="mKind"><option value="fact">事实 fact</option><option value="preference">偏好 preference</option><option value="note">笔记 note</option></select></div>
+      <div class="grow"><label>归属知识库</label><select id="mCol"><option value="">全局</option>${(r.items||[]).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></div></div>`, [
+      ghost("", "取消", 'onclick="hideModal()"'),
+      btn("check", "保存", 'onclick="submitMemory()"')
+    ]);
   });
 }
 async function submitMemory() {
@@ -335,8 +569,10 @@ function newThread() {
   api("/collections").then(r => {
     showModal("新建会话", `
       <label>标题（可选）</label><input id="mTitle" placeholder="留空则用首条消息自动命名">
-      <label>归属知识库（可选）</label><select id="mCol"><option value="">不绑定</option>${(r.items||[]).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
-      <div class="row" style="margin-top:16px"><button onclick="submitThread()">创建</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+      <label>归属知识库</label><select id="mCol"><option value="">不绑定</option>${(r.items||[]).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>`, [
+      ghost("", "取消", 'onclick="hideModal()"'),
+      btn("check", "创建", 'onclick="submitThread()"')
+    ]);
   });
 }
 async function submitThread() {
@@ -349,9 +585,12 @@ async function openThread(id) {
   try {
     const t = await api("/threads/" + id);
     showModal(t.title || "会话 #" + id, `
-      <div id="msgList" style="max-height:50vh;overflow:auto;margin-bottom:8px">${(t.messages||[]).map(m => `
-        <div style="margin-bottom:8px"><span class="badge processing" style="margin-right:6px">${m.role}</span><span style="font-size:13px;white-space:pre-wrap">${esc(m.content)}</span></div>`).join("") || '<div class="empty">暂无消息</div>'}</div>
-      <div class="row"><input id="msgText" placeholder="输入消息，回车发送" style="flex:1" onkeydown="if(event.key==='Enter')sendMsg(${id})"><button onclick="sendMsg(${id})">发送</button></div>`);
+      <div id="msgList" style="max-height:50vh;overflow:auto">${(t.messages||[]).map(m => `
+        <div class="msg"><div class="who ${m.role === "user" ? "user" : ""}">${esc(m.role)}</div><div class="body">${esc(m.content)}</div></div>`).join("") || '<div class="empty">暂无消息</div>'}</div>
+      <div class="row" style="margin-top:12px"><input id="msgText" placeholder="输入消息，回车发送" style="flex:1" onkeydown="if(event.key==='Enter')sendMsg(${id})">${btn("", "发送", 'onclick="sendMsg(' + id + ')"')}</div>`, [
+      ghost("", "关闭", 'onclick="hideModal()"')
+    ]);
+    const inp = document.getElementById("msgText"); if (inp) inp.focus();
   } catch(e) { toast(e.message, true); }
 }
 async function sendMsg(id) {
@@ -368,63 +607,74 @@ async function delThread(id) {
 }
 
 views.overview = async () => {
-  const o = await api("/overview");
-  const h = await api("/health");
-  document.getElementById("foot").textContent = "v" + o.version + " · sqlite " + h.sqlite.version + (h.sqlite.fts5 ? " · FTS5✓" : "");
-  return `
-    <h1>总览</h1><div class="sub">个人知识库中台 · 全文检索 + 语义检索</div>
-    <div class="cards">
-      <div class="card"><div class="num">${o.collections}</div><div class="lbl">知识库</div></div>
-      <div class="card"><div class="num">${o.documents}</div><div class="lbl">文档总数</div></div>
-      <div class="card"><div class="num" style="color:var(--ok)">${o.readyDocuments}</div><div class="lbl">已就绪</div></div>
-      <div class="card"><div class="num" style="color:var(--warn)">${o.queuedDocuments}</div><div class="lbl">排队中</div></div>
-      <div class="card"><div class="num" style="color:${o.failedDocuments?'var(--err)':'var(--muted)'}">${o.failedDocuments}</div><div class="lbl">失败</div></div>
-      <div class="card"><div class="num" style="color:${o.ocrEnabled?'var(--ok)':'var(--muted)'}">${o.ocrEnabled?'开':'关'}</div><div class="lbl">OCR</div></div>
-      <div class="card"><div class="num" style="color:${o.semanticEnabled?'var(--ok)':'var(--muted)'}">${o.semanticEnabled?'开':'关'}</div><div class="lbl">语义检索</div></div>
+  const [o, h, cr] = await Promise.all([api("/overview"), api("/health"), api("/collections")]);
+  const cols = cr.items || [];
+  state.semantic = !!o.semanticEnabled;
+  // pi-lens-ignore: no-inner-html-js, no-inner-html
+  document.getElementById("foot").innerHTML = `<b>v${esc(o.version)}</b> · SQLite ${esc(h.sqlite.version)} · ${h.sqlite.fts5 ? "FTS5" : "<span style='color:var(--danger)'>无 FTS5</span>"}`;
+  const caps = [
+    {k: "OCR", on: o.ocrEnabled, ic: "scan"},
+    {k: "语义检索", on: o.semanticEnabled, ic: "cpu"},
+    {k: "FTS5", on: h.sqlite.fts5, ic: "layers"}
+  ];
+  return `<div class="view">
+    ${topbar("总览", btn("search", "去检索", 'onclick="go(\'search\')"'))}
+    <div class="metrics">
+      <div class="metric"><div class="lbl">${ic("book", "sm")}知识库</div><div class="val">${o.collections}</div><div class="sub">个</div></div>
+      <div class="metric"><div class="lbl">${ic("file", "sm")}文档</div><div class="val">${o.documents}</div><div class="sub">${o.readyDocuments} 已就绪</div></div>
+      <div class="metric"><div class="lbl">${ic("clock", "sm")}队列</div><div class="val ${o.queuedDocuments ? "warn" : ""}">${o.queuedDocuments}</div><div class="sub">${o.failedDocuments ? `<span style="color:var(--danger)">${o.failedDocuments} 失败</span>` : "无失败"}</div></div>
+      <div class="metric"><div class="lbl">${ic("globe", "sm")}抓取源</div><div class="val">${o.sources}</div><div class="sub">目录 / 网站</div></div>
     </div>
-    ${o.queue && o.queue.processing ? `<div class="sub" style="margin:-12px 0 16px">⏳ 正在处理：${esc(o.queue.processing.filename)}（${o.queue.processing.elapsedSec}s）</div>` : ""}
-    <div class="row">
-      <button onclick="go('collections')">📚 管理知识库</button>
-      <button class="ghost" onclick="go('search')">🔍 去检索</button>
-    </div>`;
+    ${o.queue && o.queue.processing ? `<div class="status" style="margin:-8px 0 16px"><span class="dot"></span>正在处理 ${esc(o.queue.processing.filename)} · ${o.queue.processing.elapsedSec}s</div>` : ""}
+    <div class="section"><div class="head"><h2>能力</h2></div>
+      <div class="list">${caps.map(c => `<div class="item">${ic(c.ic)}<div class="grow"><div class="name" style="font-weight:500">${c.k}</div><div class="meta">${c.k === "FTS5" ? "SQLite 全文检索，中文 trigram" : (c.k === "OCR" ? "扫描版 PDF 与图片文字识别" : "远端 embedding 余弦融合检索")}</div></div>${c.on ? '<span class="badge ready">已启用</span>' : '<span class="badge plain">未配置</span>'}${ghost("arrowRight", "设置", 'onclick="go(\'settings\')"')}</div>`).join("")}</div>
+    </div>
+    <div class="section"><div class="head"><h2>知识库</h2><span class="count num">${o.collections}</span><span class="sep"></span>${ghost("plus", "新建", 'onclick="newCollection()"')}</div>
+      ${cols.length ? `<div class="list">${cols.slice(0, 5).map(c => `<div class="item click" onclick="go('documents',${c.id})">${ic("book")}<div class="grow"><div class="name">${esc(c.name)} <span class="badge ${c.visibility === "private" ? "pri" : "plain"}">${c.visibility === "private" ? "私有" : "共享"}</span></div><div class="meta">${esc(c.description || "无描述")}</div></div><div class="stat num">${c.doc_count} 文档</div>${ghost("arrowRight", "", 'onclick="event.stopPropagation();go(\'documents\',' + c.id + ')" title="打开"')}</div>`).join("")}</div>` : emptyBox("还没有知识库，点「新建」开始")}
+    </div>
+  </div>`;
 };
 
 views.collections = async () => {
   const r = await api("/collections");
   const items = r.items || [];
-  return `
-    <h1>知识库</h1><div class="sub">按主题组织文档，每个知识库独立检索；私有库仅成员可见</div>
-    <div class="row" style="margin-bottom:16px">
-      <button onclick="newCollection()">＋ 新建知识库</button>
-    </div>
+  return `<div class="view">
+    ${topbar("知识库", btn("plus", "新建知识库", 'onclick="newCollection()"'))}
     <div class="list">${items.length ? items.map(c => `
-           <div class="item">
+      <div class="item click" onclick="go('documents',${c.id})">
+        ${ic("book")}
         <div class="grow">
-          <div class="name">${esc(c.name)} ${c.visibility === "private" ? '<span class="badge" style="margin-left:6px">私有</span>' : '<span class="badge" style="margin-left:6px">共享</span>'}${c.member_role && c.member_role !== "owner" ? '<span class="badge processing" style="margin-left:4px">' + esc(c.member_role) + '</span>' : ""}</div>
-          <div class="meta">${esc(c.description || "无描述")} · ${c.doc_count} 文档（${c.ready_count} 就绪）· ${fmtTime(c.updated_at)}</div>
+          <div class="name">${esc(c.name)} <span class="badge ${c.visibility === "private" ? "pri" : "plain"}">${c.visibility === "private" ? "私有" : "共享"}</span>${c.member_role && c.member_role !== "owner" ? `<span class="badge role">${esc(c.member_role)}</span>` : ""}</div>
+          <div class="meta">${esc(c.description || "无描述")} · 更新于 ${fmtTime(c.updated_at)}</div>
         </div>
-        <button class="ghost" onclick="go('documents',${c.id})">查看</button>
-        ${(c.member_role || "owner") === "owner" ? `<button class="ghost" onclick="openMembers(${c.id},'${esc(c.name)}')">成员</button>` : ""}
-        ${(c.member_role || "owner") === "owner" ? `<button class="danger" onclick="delCollection(${c.id},'${esc(c.name)}')">删除</button>` : ""}
-      </div>`).join("") : '<div class="empty">还没有知识库，点上方「新建知识库」开始</div>'}</div>`;
+        <div class="stat num">${c.doc_count} 文档<div class="hint">${c.ready_count} 就绪</div></div>
+        <div class="actions">
+          ${ghost("arrowRight", "打开", `onclick="event.stopPropagation();go('documents',${c.id})"`)}
+          ${(c.member_role || "owner") === "owner" ? ghost("users", "成员", `onclick="event.stopPropagation();openMembers(${c.id},'${esc(c.name)}')"`) : ""}
+          ${(c.member_role || "owner") === "owner" ? danger("删除", `onclick="event.stopPropagation();delCollection(${c.id},'${esc(c.name)}')"`) : ""}
+        </div>
+      </div>`).join("") : emptyBox("还没有知识库，点右上「新建知识库」开始")}</div>
+  </div>`;
 };
 
 async function openMembers(cid, name) {
   const [m, users] = await Promise.all([api("/collections/" + cid + "/members"), api("/users").catch(() => ({items: []}))]);
   const roles = ["reader", "editor", "admin"];
+  const ROLE_TXT = {reader: "只读", editor: "编辑", admin: "管理"};
   showModal("成员 · " + name, `
-    <div class="list" style="margin-bottom:12px">${(m.items||[]).length ? m.items.map(x => `
-      <div class="item" style="padding:8px 0">
-        <div class="grow"><div style="font-size:13px">${esc(x.username || "用户")} <span style="color:var(--muted)">#${x.uid}</span></div></div>
-        <select onchange="setMember(${cid},${x.uid},this.value)" style="margin-right:6px">${roles.map(r => `<option value="${r}" ${r===x.role?"selected":""}>${r}</option>`).join("")}</select>
-        <button class="danger" onclick="delMember(${cid},${x.uid})">移除</button>
-      </div>`).join("") : '<div class="empty">暂无成员（所有登录用户可读写共享库）</div>'}</div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:6px">添加成员（输入飞牛用户 uid，或点下方已登录用户）</div>
-    <div class="row"><input id="mUid" placeholder="uid 如 1001" style="width:100px">
-      <select id="mRole"><option value="reader">reader</option><option value="editor">editor</option><option value="admin">admin</option></select>
-      <button onclick="addMember(${cid})">添加</button></div>
-    ${users.items && users.items.length ? `<div style="margin-top:10px;font-size:12px;color:var(--muted)">已登录过的用户：${users.items.map(u => `<a href="#" onclick="document.getElementById('mUid').value=${u.uid};return false" style="margin-right:8px">${esc(u.username||u.uid)}</a>`).join("")}</div>` : ""}
-    <div class="row" style="margin-top:14px"><button class="ghost" onclick="hideModal()">关闭</button></div>`);
+    <div class="list" style="margin:6px 0 12px">${(m.items||[]).length ? m.items.map(x => `
+      <div class="item" style="min-height:40px">
+        <div class="grow"><div class="name" style="font-weight:500">${esc(x.username || "用户")} <span style="color:var(--muted);font-weight:400">#${x.uid}</span></div></div>
+        <select onchange="setMember(${cid},${x.uid},this.value)" style="width:110px;height:26px;font-size:12px">${roles.map(r => `<option value="${r}" ${r===x.role?"selected":""}>${ROLE_TXT[r]}</option>`).join("")}</select>
+        ${danger("移除", `onclick="delMember(${cid},${x.uid})"`)}
+      </div>`).join("") : '<div class="empty" style="padding:16px">暂无成员。共享库对所有登录用户开放读写。</div>'}</div>
+    <label>添加成员</label>
+    <div class="row"><input id="mUid" placeholder="飞牛用户 uid，如 1001" style="width:120px">
+      <select id="mRole" style="width:110px">${roles.map(r => `<option value="${r}">${ROLE_TXT[r]}</option>`).join("")}</select>
+      ${btn("plus", "添加", `onclick="addMember(${cid})"`)}</div>
+    ${users.items && users.items.length ? `<div class="hint">已登录过的用户：${users.items.map(u => `<a href="#" onclick="document.getElementById('mUid').value=${u.uid};return false" style="margin-right:10px;color:var(--brand)">${esc(u.username||u.uid)}</a>`).join("")}</div>` : ""}`, [
+    ghost("", "关闭", 'onclick="hideModal()"')
+  ]);
 }
 async function addMember(cid) {
   const uid = Number(document.getElementById("mUid").value); if (!uid) { toast("请输入 uid", true); return; }
@@ -443,17 +693,20 @@ async function delMember(cid, uid) {
 views.users = async () => {
   const r = await api("/users");
   const items = r.items || [];
-  return `
-    <h1>用户</h1><div class="sub">飞牛登录用户自动建档；角色：owner 管一切 / admin 可管用户 / member 普通。禁用后该用户所有请求 403</div>
+  const ROLE_TXT = {owner: "所有者", admin: "管理员", member: "成员"};
+  return `<div class="view">
+    ${topbar("用户", "", `<span class="crumb">飞牛登录用户自动建档 · 禁用后所有请求 403</span>`)}
     <div class="list">${items.length ? items.map(u => `
       <div class="item">
+        ${ic("users")}
         <div class="grow">
-          <div class="name" style="font-size:13px">${esc(u.username || "（未知）")} <span style="color:var(--muted)">#${u.uid}</span>${u.disabled ? '<span class="badge failed" style="margin-left:6px">已禁用</span>' : ""}</div>
+          <div class="name" style="font-weight:500">${esc(u.username || "（未知）")} <span style="color:var(--muted);font-weight:400">#${u.uid}</span>${u.disabled ? '<span class="badge failed">已禁用</span>' : ""}</div>
           <div class="meta">最近活跃 ${u.last_seen_at ? fmtTime(u.last_seen_at) : "—"}</div>
         </div>
-        <select onchange="setUserRole(${u.uid},this.value)" style="margin-right:6px">${["owner","admin","member"].map(x => `<option value="${x}" ${x===u.role?"selected":""}>${x}</option>`).join("")}</select>
-        <button class="ghost" onclick="setUserDisabled(${u.uid},${u.disabled?0:1})">${u.disabled ? "启用" : "禁用"}</button>
-      </div>`).join("") : '<div class="empty">暂无用户</div>'}</div>`;
+        <select onchange="setUserRole(${u.uid},this.value)" style="width:110px;height:26px;font-size:12px">${["owner","admin","member"].map(x => `<option value="${x}" ${x===u.role?"selected":""}>${ROLE_TXT[x]}</option>`).join("")}</select>
+        ${ghost("", u.disabled ? "启用" : "禁用", `onclick="setUserDisabled(${u.uid},${u.disabled?0:1})"`)}
+      </div>`).join("") : emptyBox("暂无用户")}</div>
+  </div>`;
 };
 async function setUserRole(uid, role) {
   try { await api("/users/" + uid, {method:"PATCH", body: JSON.stringify({role})}); toast("已更新"); render(); }
@@ -466,88 +719,103 @@ async function setUserDisabled(uid, disabled) {
 
 views.documents = async () => {
   const q = state.collectionId ? "?collectionId=" + state.collectionId : "";
-  const r = await api("/documents" + q);
+  const [r, cr] = await Promise.all([api("/documents" + q), api("/collections")]);
   const items = r.items || [];
-  const colName = state.collectionId ? (await api("/collections")).items.find(c => c.id === state.collectionId)?.name : "";
-  return `
-    <h1>文档${colName ? " · " + esc(colName) : ""}</h1>
-    <div class="sub">上传 PDF / Word / PPT / Excel / EPUB / TXT / Markdown / HTML，自动解析入库</div>
-    <div class="upload-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
-      点击或拖拽文件到此处上传（≤64 MiB）
-    </div>
-    <div class="row" style="margin-bottom:12px">
-      <select id="colFilter" onchange="state.collectionId=this.value?Number(this.value):null;render()">
-        <option value="">全部知识库</option>
-        ${(await api("/collections")).items.map(c => `<option value="${c.id}" ${c.id===state.collectionId?"selected":""}>${esc(c.name)}</option>`).join("")}
-      </select>
-      <button onclick="openFetchUrl()">🌐 抓取网页</button>
-      <button class="ghost" onclick="render()">🔄 刷新</button>
+  const cols = cr.items || [];
+  const colName = state.collectionId ? (cols.find(c => c.id === state.collectionId) || {}).name : "";
+  const ST = {ready:0, queued:0, failed:0, empty:0};
+  items.forEach(d => { if (d.status === "ready" && !(d.chunk_count > 0)) ST.empty++; else if (ST[d.status] !== undefined) ST[d.status]++; });
+  return `<div class="view">
+    ${topbar(colName ? "文档 · " + esc(colName) : "文档",
+      `<select id="colFilter" style="width:180px;height:30px" onchange="state.collectionId=this.value?Number(this.value):null;render()"><option value="">全部知识库</option>${cols.map(c => `<option value="${c.id}" ${c.id===state.collectionId?"selected":""}>${esc(c.name)}</option>`).join("")}</select>` +
+      ghost("globe", "抓取网页", 'onclick="openFetchUrl()"') +
+      ghost("refresh", "", 'onclick="render()" title="刷新" class="icon-only"'),
+      `<span class="crumb"><a onclick="go('collections')">知识库</a> /</span>`)}
+    <div class="upload" id="dropZone" onclick="document.getElementById('fileInput').click()">
+      <div class="ic">${ic("upload", "lg")}</div>
+      <div><div class="t">拖拽文件到此处，或点击选择</div><div class="d">PDF · Word · PPT · Excel · EPUB · TXT · Markdown · HTML · 图片（OCR）· 单文件 ≤ 64 MiB</div></div>
+      <div class="sep"></div>
+      ${items.length ? `<div class="status ${ST.failed ? "warn" : ""}"><span class="dot"></span><span class="num">${items.length}</span> 文档 · <span class="num">${ST.ready}</span> 就绪${ST.queued ? " · <span class='num'>" + ST.queued + "</span> 排队" : ""}${ST.failed ? " · <span class='num'>" + ST.failed + "</span> 失败" : ""}${ST.empty ? " · <span class='num'>" + ST.empty + "</span> 无内容" : ""}</div>` : ""}
     </div>
     <div class="list">${items.length ? items.map(d => `
       <div class="item">
+        ${ic(docIcon(d))}
         <div class="grow">
-          <div class="name">${d.source==="web"?"🌐 ":""}${esc(d.filename)}</div>
-          <div class="meta">${fmtSize(d.size_bytes)} · ${d.chunk_count} 块 · ${fmtTime(d.created_at)}${d.source==="web" && d.source_url ? " · " + esc(d.source_url.slice(0,60)) : ""}${d.note ? " · <span style='color:var(--accent)'>"+esc(d.note)+"</span>" : ""}${d.error ? " · <span style='color:var(--err)'>"+esc(d.error)+"</span>" : ""}</div>
+          <div class="name">${esc(d.filename)}${d.source === "web" && d.source_url ? `<a class="mono" href="${esc(d.source_url)}" target="_blank" rel="noopener" style="color:var(--muted);font-weight:400;text-decoration:none;font-size:11px" onclick="event.stopPropagation()">${esc(d.source_url.replace(/^https?:\/\//, "").slice(0, 48))}</a>` : ""}</div>
+          <div class="meta"><span class="num">${fmtSize(d.size_bytes)}</span> · <span class="num">${d.chunk_count}</span> 块 · <span class="num">${fmtTime(d.created_at)}</span>${d.note ? " · <span style='color:var(--brand)'>" + esc(d.note) + "</span>" : ""}${d.error ? " · <span style='color:var(--danger)'>" + esc(d.error) + "</span>" : ""}</div>
         </div>
-        <span class="badge ${d.status}">${{ready:"就绪",queued:"排队",failed:"失败",processing:"处理中"}[d.status]||d.status}</span>
-        <button class="ghost" onclick="viewDoc(${d.id})">分块</button>
-        <button class="ghost" onclick="reparseDoc(${d.id},'${esc(d.filename)}')" ${d.status==="queued"?"disabled":""}>重新解析</button>
-        <button class="danger" onclick="delDoc(${d.id},'${esc(d.filename)}')">删除</button>
-      </div>`).join("") : '<div class="empty">暂无文档</div>'}</div>`;
+        ${docBadge(d)}
+        <div class="actions">
+          ${ghost("layers", "分块", `onclick="viewDoc(${d.id})"`)}
+          ${ghost("refresh", "重新解析", `onclick="reparseDoc(${d.id},'${esc(d.filename)}')" ${d.status==="queued"?"disabled":""}`)}
+          ${danger("删除", `onclick="delDoc(${d.id},'${esc(d.filename)}')"`)}
+        </div>
+      </div>`).join("") : emptyBox("暂无文档。拖拽文件到上方，或「抓取网页」")}</div>
+  </div>`;
 };
 
 views.search = async () => {
   const cols = (await api("/collections")).items || [];
-  return `
-    <h1>检索</h1><div class="sub">FTS5 全文检索（中文 trigram + LIKE 兜底）；配置远端 embedding 后启用语义检索</div>
-    <div class="row" style="margin-bottom:16px">
-      <input id="searchQ" placeholder="输入关键词检索…" style="flex:1" onkeydown="if(event.key==='Enter')doSearch()">
-      <select id="searchCol" style="width:180px">
-        <option value="">全部知识库</option>
-        ${cols.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}
-      </select>
-      <button onclick="doSearch()">检索</button>
+  state.colMap = Object.fromEntries(cols.map(c => [c.id, c.name]));
+  const q0 = state.lastQuery || "";
+  return `<div class="view">
+    ${topbar("检索", "", `<span class="crumb">FTS5 全文 · 中文 trigram${state.semantic ? " · 语义融合" : ""}</span>`)}
+    <div class="searchbar">
+      <div class="box">${ic("search")}<input id="searchQ" placeholder="搜索文档内容…" value="${esc(q0)}" onkeydown="if(event.key==='Enter')doSearch()" autofocus></div>
+      <select id="searchCol"><option value="">全部知识库</option>${cols.map(c => `<option value="${c.id}" ${String(c.id)===String(state.lastCol||"")?"selected":""}>${esc(c.name)}</option>`).join("")}</select>
+      ${btn("search", "检索", 'onclick="doSearch()"')}
     </div>
-    <div id="searchResults"><div class="empty">输入关键词开始检索</div></div>`;
+    <div id="searchResults">${state.lastResults ? renderResults(state.lastResults, state.lastQuery) : `<div class="empty">${ic("search", "lg")}输入关键词，回车检索</div>`}</div>
+  </div>`;
 };
 
+function renderResults(r, q) {
+  const items = r.items || [];
+  if (!items.length) return `<div class="results-head">「${esc(q)}」无结果</div>` + emptyBox("换个关键词试试；中文按 trigram 匹配，英文不区分大小写");
+  const hits = items.reduce((n, it) => n + (it.hits || []).length, 0);
+  const colMap = state.colMap || {};
+  return `<div class="results-head"><b>${items.length}</b> 篇文档 · <b>${hits}</b> 个片段${r.tookMs != null ? ` · 用时 <b>${r.tookMs}</b> ms` : ""}${r.mode ? " · " + esc(r.mode) : ""}</div>` +
+    items.map(it => {
+      const cn = it.collection_name || colMap[it.collectionId] || "";
+      return `
+      <div class="hit">
+        <div class="top"><div class="doc">${ic("file", "sm")} ${esc(it.filename)}</div>${cn ? `<span class="col">${esc(cn)}</span>` : ""}${it.status ? badge(it.status) : ""}</div>
+        ${it.hits.map(h => `<div class="chunk"><span class="seq">#${h.seq}</span><pre>${highlight(h.text, q)}<span class="score">${Number(h.score).toFixed(2)}</span></pre></div>`).join("")}
+      </div>`;
+    }).join("");
+}
+
 views.settings = async () => {
-  const s = await api("/settings");
-  const t = await api("/tokens");
-  return `
-    <h1>设置</h1><div class="sub">远端 OCR 接入 · 远端 embedding 接入 · API Token 管理</div>
-    <div class="list" style="padding:20px">
-      <h2 style="font-size:15px;margin-bottom:4px">OCR（扫描版 PDF / 图片）</h2>
-      <div class="sub" style="margin-bottom:8px">PaddleX 兼容 OCR 服务（如 PP-OCRv6）。配置后扫描版 PDF 与 png/jpg/bmp/tiff/webp 图片自动 OCR 入库。</div>
-      <label>Base URL</label><input id="ocrBase" value="${esc(s.ocrBaseUrl)}" placeholder="http://192.168.x.x:8008">
-      <label>API Key（可选，留空不改）</label><input id="ocrKey" type="password" placeholder="${s.ocrApiKey?"已配置":"可选"}">
-      <div class="row" style="margin-top:14px">
-        <button onclick="saveOcr()">保存</button>
-        <button class="ghost" onclick="testOcr()">测试连通</button>
-        <span id="ocrStatus" style="font-size:12px;color:var(--muted)">${s.ocrEnabled?"OCR 已启用（上传扫描件会自动识别）":"未启用（扫描版 PDF 将量 failed）"}</span>
+  const [s, t] = await Promise.all([api("/settings"), api("/tokens")]);
+  return `<div class="view">
+    ${topbar("设置")}
+    <div class="section"><div class="panel">
+      <div class="ph">${ic("scan")}<h2>OCR 文字识别</h2><span class="desc">扫描版 PDF 与图片</span>${s.ocrEnabled ? '<span class="badge ready">已启用</span>' : '<span class="badge plain">未配置</span>'}</div>
+      <div class="pb">
+        <div class="field"><label>服务地址</label><input id="ocrBase" value="${esc(s.ocrBaseUrl)}" placeholder="http://192.168.x.x:8008"></div>
+        <div class="field"><label>API Key</label><input id="ocrKey" type="password" placeholder="${s.ocrApiKey ? "已配置，留空不改" : "可选"}" autocomplete="off"></div>
+        <div class="row">${btn("check", "保存", 'onclick="saveOcr()"')}${ghost("", "测试连通", 'onclick="testOcr()"')}<span id="ocrStatus" class="status ${s.ocrEnabled ? "ok" : ""}">${s.ocrEnabled ? "<span class='dot'></span>上传扫描件会自动识别" : "未配置时扫描版 PDF 置为失败"}</span></div>
       </div>
-    </div>
-    <div class="list" style="padding:20px;margin-top:16px">
-      <h2 style="font-size:15px;margin-bottom:4px">语义检索（远端 embedding）</h2>
-      <div class="sub" style="margin-bottom:8px">OpenAI 兼容 /v1/embeddings 端点。留空则纯 FTS5 关键词检索。</div>
-      <label>Base URL</label><input id="embedBase" value="${esc(s.embedBaseUrl)}" placeholder="http://host:port 或 https://api.xxx.com/v1">
-      <label>模型名</label><input id="embedModel" value="${esc(s.embedModel)}" placeholder="如 bge-m3 / text-embedding-v3">
-      <label>API Key（留空不改）</label><input id="embedKey" type="password" placeholder="${s.embedApiKey?"已配置":"可选"}">
-      <div class="row" style="margin-top:14px">
-        <button onclick="saveEmbed()">保存</button>
-        <button class="ghost" onclick="testEmbed()">测试连通</button>
-        <span id="embedStatus" style="font-size:12px;color:var(--muted)">${s.semanticEnabled?"语义检索已启用":"未启用"}</span>
+    </div></div>
+    <div class="section"><div class="panel">
+      <div class="ph">${ic("cpu")}<h2>语义检索</h2><span class="desc">远端 embedding</span>${s.semanticEnabled ? '<span class="badge ready">已启用</span>' : '<span class="badge plain">未配置</span>'}</div>
+      <div class="pb">
+        <div class="field"><label>服务地址</label><input id="embedBase" value="${esc(s.embedBaseUrl)}" placeholder="http://host:port 或 https://api.xxx.com/v1"></div>
+        <div class="field"><label>模型名</label><input id="embedModel" value="${esc(s.embedModel)}" placeholder="如 bge-m3 / text-embedding-v3"></div>
+        <div class="field"><label>API Key</label><input id="embedKey" type="password" placeholder="${s.embedApiKey ? "已配置，留空不改" : "可选"}" autocomplete="off"></div>
+        <div class="row">${btn("check", "保存", 'onclick="saveEmbed()"')}${ghost("", "测试连通", 'onclick="testEmbed()"')}<span id="embedStatus" class="status ${s.semanticEnabled ? "ok" : ""}">${s.semanticEnabled ? "<span class='dot'></span>关键词 + 向量余弦融合排序" : "未配置时仅 FTS5 关键词检索"}</span></div>
       </div>
-    </div>
-    <div class="list" style="padding:20px;margin-top:16px">
-      <h2 style="font-size:15px;margin-bottom:4px">API Token</h2>
-      <div class="sub" style="margin-bottom:8px">供远端接入 / CLI / MCP 调用（Authorization: Bearer &lt;token&gt;）。</div>
-      <div class="list" style="margin-bottom:12px">${(t.items||[]).map(tk => `
-        <div class="item"><div class="grow"><div class="name" style="font-family:monospace;font-size:12px">${esc(tk.token.slice(0,16))}…</div>
-        <div class="meta">${esc(tk.label||"无标签")} · ${fmtTime(tk.created_at)}</div></div>
-        <button class="danger" onclick="delToken(${tk.id})">删除</button></div>`).join("") || '<div class="empty">暂无 token</div>'}</div>
-      <div class="row"><input id="tokenLabel" placeholder="标签（可选）" style="flex:1"><button onclick="newToken()">＋ 签发</button></div>
-    </div>`;
+    </div></div>
+    <div class="section"><div class="panel">
+      <div class="ph">${ic("key")}<h2>API Token</h2><span class="desc">远端接入 · CLI · MCP</span></div>
+      <div class="pb">
+        <div class="list" style="margin:4px 0 10px">${(t.items||[]).map(tk => `
+          <div class="item" style="min-height:40px"><div class="grow"><div class="name mono" style="font-weight:500">${esc(tk.token.slice(0,12))}${"•".repeat(8)}</div><div class="meta">${esc(tk.label||"无标签")} · ${fmtTime(tk.created_at)}</div></div>${danger("吊销", `onclick="delToken(${tk.id})"`)}</div>`).join("") || '<div class="empty" style="padding:16px">暂无 token</div>'}</div>
+        <div class="row"><input id="tokenLabel" placeholder="标签（可选），如 cursor / mcp" style="flex:1">${btn("plus", "签发", 'onclick="newToken()"')}</div>
+        <div class="hint">请求头 <span class="mono">Authorization: Bearer &lt;token&gt;</span></div>
+      </div>
+    </div></div>
+  </div>`;
 };
 
 // ---------- 动作 ----------
@@ -557,15 +825,15 @@ function openFetchUrl() {
     const cols = r.items || [];
     if (!cols.length) { toast("请先创建知识库", true); return; }
     showModal("抓取网页入库", `
-      <label>目标知识库</label><select id="mFetchCol">${cols.map(c => `<option value="${c.id}" ${c.id===state.collectionId?"selected":""}>${esc(c.name)}</option>`).join("")}</select>
-      <label>网页地址（http/https）</label><input id="mFetchUrl" placeholder="https://example.com/article">
-      <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="mFetchPriv" style="width:auto"> 允许访问局域网/内网地址</label>
-      <div id="mFetchPreview" style="margin-top:10px;font-size:12px;color:var(--muted);max-height:160px;overflow:auto;white-space:pre-wrap"></div>
-      <div class="row" style="margin-top:16px">
-        <button class="ghost" onclick="previewFetchUrl()">预览正文</button>
-        <button onclick="submitFetchUrl()">抓取入库</button>
-        <button class="ghost" onclick="hideModal()">取消</button>
-      </div>`);
+      <div class="field"><label>目标知识库</label><select id="mFetchCol">${cols.map(c => `<option value="${c.id}" ${c.id===state.collectionId?"selected":""}>${esc(c.name)}</option>`).join("")}</select></div>
+      <div class="field"><label>网页地址</label><input id="mFetchUrl" placeholder="https://example.com/article"></div>
+      <label class="ck"><input type="checkbox" id="mFetchPriv"> 允许访问局域网 / 内网地址</label>
+      <div id="mFetchPreview" class="preview muted">点「预览」先看正文提取结果，再决定是否入库</div>`, [
+      ghost("", "取消", 'onclick="hideModal()"'),
+      ghost("eye", "预览", 'onclick="previewFetchUrl()"'),
+      btn("globe", "抓取入库", 'onclick="submitFetchUrl()"')
+    ]);
+    setTimeout(() => { const i = document.getElementById("mFetchUrl"); if (i) i.focus(); }, 50);
   });
 }
 async function previewFetchUrl() {
@@ -573,11 +841,12 @@ async function previewFetchUrl() {
   const allowPrivate = document.getElementById("mFetchPriv").checked;
   const box = document.getElementById("mFetchPreview");
   if (!url) { toast("请输入网址", true); return; }
-  box.textContent = "抓取预览中…";
+  box.className = "preview muted"; box.textContent = "抓取预览中…";
   try {
     const r = await api("/fetch", {method:"POST", body: JSON.stringify({url, allowPrivate})});
-    box.textContent = `标题：${r.title}\n字数：${r.textLength} · 同站链接：${r.linkCount}\n\n${(r.text||"").slice(0,400)}`;
-  } catch(e) { box.textContent = "预览失败：" + e.message; }
+    box.className = "preview";
+    box.textContent = `${r.title || "（无标题）"}\n${r.textLength} 字 · 同站链接 ${r.linkCount}\n\n${(r.text||"").slice(0,400)}`;
+  } catch(e) { box.className = "preview"; box.style.color = "var(--danger)"; box.textContent = "预览失败：" + e.message; }
 }
 async function submitFetchUrl() {
   const url = document.getElementById("mFetchUrl").value.trim();
@@ -593,10 +862,13 @@ async function submitFetchUrl() {
 
 function newCollection() {
   showModal("新建知识库", `
-    <label>名称</label><input id="mName" placeholder="如：产品文档">
-    <label>描述（可选）</label><input id="mDesc" placeholder="一句话说明">
-    <label>可见性</label><select id="mVis"><option value="shared">共享 — 所有登录用户可读写</option><option value="private">私有 — 仅自己和邀请的成员</option></select>
-    <div class="row" style="margin-top:16px"><button onclick="submitCollection()">创建</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+    <div class="field"><label>名称</label><input id="mName" placeholder="如：产品文档"></div>
+    <div class="field"><label>描述</label><input id="mDesc" placeholder="一句话说明（可选）"></div>
+    <div class="field"><label>可见性</label><select id="mVis"><option value="shared">共享 — 所有登录用户可读写</option><option value="private">私有 — 仅自己和邀请的成员</option></select></div>`, [
+    ghost("", "取消", 'onclick="hideModal()"'),
+    btn("check", "创建", 'onclick="submitCollection()"')
+  ]);
+  setTimeout(() => { const i = document.getElementById("mName"); if (i) i.focus(); }, 50);
 }
 async function submitCollection() {
   try {
@@ -614,31 +886,31 @@ async function delDoc(id, name) {
 }
 async function viewDoc(id) {
   const r = await api("/documents/" + id + "/chunks?limit=20");
-  showModal("文档分块（前 20）", (r.items||[]).map(c => `<div class="chunk" style="margin-bottom:8px"><b>#${c.seq}</b> ${esc(c.text.slice(0,300))}${c.text.length>300?"…":""}</div>`).join("") || '<div class="empty">无分块</div>');
+  showModal("文档分块 · 前 20", (r.items||[]).map(c => `<div class="chunkbox"><span class="n">#${c.seq}</span><pre>${esc(c.text)}</pre></div>`).join("") || '<div class="empty">无分块</div>', [
+    ghost("", "关闭", 'onclick="hideModal()"')
+  ]);
 }
 async function doSearch() {
   const q = document.getElementById("searchQ").value.trim();
   const col = document.getElementById("searchCol").value;
   if (!q) { toast("请输入关键词", true); return; }
+  state.lastQuery = q; state.lastCol = col;
   const box = document.getElementById("searchResults");
-  box.innerHTML = '<div class="empty">检索中…</div>';
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+  box.innerHTML = skeleton(3);
   try {
     const r = await api("/search?q=" + encodeURIComponent(q) + (col ? "&collectionId=" + col : ""));
-    if (!r.items || !r.items.length) { box.innerHTML = '<div class="empty">无结果</div>'; return; }
+    state.lastResults = r;
     // pi-lens-ignore: no-inner-html-js, no-inner-html
-    box.innerHTML = r.items.map(it => `
-      <div class="hit">
-        <div class="doc">📄 ${esc(it.filename)} <span class="badge ${it.status}">${it.status}</span></div>
-        ${it.hits.map(h => `<div class="chunk">${highlight(h.text, q)}<div class="src">块 #${h.seq} · ${h.source} · score ${h.score}</div></div>`).join("")}
-      </div>`).join("");
-  } catch(e) { // pi-lens-ignore: no-inner-html-js, no-inner-html
-    box.innerHTML = '<div class="empty" style="color:var(--err)">' + esc(e.message) + "</div>";
+    box.innerHTML = renderResults(r, q);
+  } catch(e) {
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    box.innerHTML = `<div class="empty" style="color:var(--danger)">${esc(e.message)}</div>`;
   }
 }
 function highlight(text, q) {
   let out = esc(text);
   for (const t of q.split(/\s+/).filter(Boolean)) {
-    if (t.length < 1) continue;
     out = out.replace(new RegExp("(" + t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi"), "<mark>$1</mark>");
   }
   return out;
@@ -652,9 +924,13 @@ async function saveEmbed() {
   } catch(e) { toast(e.message, true); }
 }
 async function testEmbed() {
-  const st = document.getElementById("embedStatus"); st.textContent = "测试中…";
-  try { const r = await api("/embedding/test", {method:"POST"}); st.textContent = r.ok ? "✓ 连通，维度 " + r.dim : "✗ " + r.error; }
-  catch(e) { st.textContent = "✗ " + e.message; }
+  const st = document.getElementById("embedStatus"); st.className = "status"; st.textContent = "测试中…";
+  try {
+    const r = await api("/embedding/test", {method:"POST"});
+    st.className = "status " + (r.ok ? "ok" : "err");
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    st.innerHTML = r.ok ? "<span class='dot'></span>连通 · 维度 " + esc(r.dim) : "<span class='dot'></span>失败：" + esc(r.error || "");
+  } catch(e) { st.className = "status err"; st.textContent = "失败：" + e.message; }
 }
 async function saveOcr() {
   try {
@@ -665,9 +941,13 @@ async function saveOcr() {
   } catch(e) { toast(e.message, true); }
 }
 async function testOcr() {
-  const st = document.getElementById("ocrStatus"); st.textContent = "测试中…";
-  try { const r = await api("/ocr/test", {method:"POST"}); st.textContent = r.ok ? "✓ OCR 服务在线" + (r.model ? "（" + r.model + "）" : "") : "✗ " + r.error; }
-  catch(e) { st.textContent = "✗ " + e.message; }
+  const st = document.getElementById("ocrStatus"); st.className = "status"; st.textContent = "测试中…";
+  try {
+    const r = await api("/ocr/test", {method:"POST"});
+    st.className = "status " + (r.ok ? "ok" : "err");
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    st.innerHTML = r.ok ? "<span class='dot'></span>在线" + (r.model ? " · " + esc(r.model) : "") : "<span class='dot'></span>失败：" + esc(r.error || "");
+  } catch(e) { st.className = "status err"; st.textContent = "失败：" + e.message; }
 }
 async function reparseDoc(id, name) {
   try { await api("/documents/" + id + "/reparse", {method:"POST"}); toast("已重新入队：" + name); render(); }
@@ -677,7 +957,7 @@ async function newToken() {
   try { const r = await api("/tokens", {method:"POST", body: JSON.stringify({label: document.getElementById("tokenLabel").value})}); toast("已签发：" + r.token.slice(0,12) + "…"); render(); }
   catch(e) { toast(e.message, true); }
 }
-async function delToken(id) { try { await api("/tokens/" + id, {method:"DELETE"}); toast("已删除"); render(); } catch(e) { toast(e.message, true); } }
+async function delToken(id) { try { await api("/tokens/" + id, {method:"DELETE"}); toast("已吊销"); render(); } catch(e) { toast(e.message, true); } }
 
 // ---------- 上传 ----------
 function setupUpload() {
@@ -713,41 +993,46 @@ async function uploadFiles(files) {
 async function render() {
   document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("on", a.dataset.view === state.view));
   const main = document.getElementById("main");
-  main.innerHTML = '<div class="empty">加载中…</div>';
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+  main.innerHTML = skeleton(5);
   try {
     // pi-lens-ignore: no-inner-html-js, no-inner-html
     main.innerHTML = await views[state.view]();
     setupUpload();
   } catch(e) {
     // pi-lens-ignore: no-inner-html-js, no-inner-html
-    main.innerHTML = '<div class="empty" style="color:var(--err)">加载失败：' + esc(e.message) + "</div>";
+    main.innerHTML = `<div class="empty" style="color:var(--danger)">加载失败：${esc(e.message)}</div>`;
   }
 }
 
-// ---------- Modal ----------
-function showModal(title, html) {
+// ---------- Modal（直角直显，唯一阴影层）----------
+function showModal(title, html, footer) {
+  hideModal();
   const bg = document.createElement("div"); bg.className = "modal-bg"; bg.id = "modalBg";
+  const footHtml = Array.isArray(footer) ? footer.join("") : (footer || "");
   // pi-lens-ignore: no-inner-html-js, no-inner-html
-  bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><div style="margin-top:12px">${html}</div></div>`;
+  bg.innerHTML = `<div class="modal" role="dialog"><div class="mh"><h2>${esc(title)}</h2><button class="ghost icon sm" onclick="hideModal()" title="关闭" style="width:26px;height:26px">${ic("x", "sm")}</button></div><div class="mb">${html}</div>${footHtml ? `<div class="mf">${footHtml}</div>` : ""}</div>`;
   bg.onclick = e => { if (e.target === bg) hideModal(); };
+  document.onkeydown = e => { if (e.key === "Escape") { hideModal(); } };
   document.body.appendChild(bg);
 }
-function hideModal() { const m = document.getElementById("modalBg"); if (m) m.remove(); }
+function hideModal() { const m = document.getElementById("modalBg"); if (m) m.remove(); document.onkeydown = null; }
 
-// ---------- 渲染 ----------
+// ---------- 启动 ----------
 async function loadMe() {
   try {
     const me = await api("/users/me");
     state.me = me;
     const who = document.getElementById("whoami");
     // pi-lens-ignore: no-inner-html-js, no-inner-html
-    if (who) who.innerHTML = `<div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${me.isRoot ? "🔑 Bearer 超级用户" : esc(me.username || "用户") + " #" + me.uid + " · " + esc(me.role)}</div>`;
+    if (who) who.innerHTML = me.isRoot ? `<span class="status" title="Bearer 超级用户">${ic("key", "sm")} Bearer</span>` : `${esc(me.username || "用户")} <span style="color:var(--faint)">#${me.uid}</span><br><span class="badge ${me.role === "owner" || me.role === "admin" ? "role" : "plain"}">${esc(me.role)}</span>`;
     const nav = document.getElementById("navUsers");
     if (nav) nav.style.display = (me.isRoot || me.role === "owner" || me.role === "admin") ? "" : "none";
     if (state.view === "users" && nav && nav.style.display === "none") go("overview");
   } catch(e) { /* 未认证时静默 */ }
 }
 document.querySelectorAll(".nav a").forEach(a => a.onclick = () => go(a.dataset.view));
+(function(){ const q = document.getElementById("searchQ"); })();
 (async () => { await loadMe(); render(); })();
 </script>
 </body>
