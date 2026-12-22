@@ -1,0 +1,10 @@
+#!/bin/bash
+# 卸载前清理。零特权：只停本应用自己起的进程，不 systemctl、不碰 /etc /opt /usr /var/lib。
+# $TRIM_PKGVAR 由飞牛在真卸载时删除；升级时保留（知识库/文档/设置随之保留）。
+VAR="${TRIM_PKGVAR:-}"
+if [ -n "$VAR" ] && [ -f "$VAR/runiu-kb.pid" ]; then
+  pid="$(head -n 1 "$VAR/runiu-kb.pid" 2>/dev/null | tr -d '[:space:]')"
+  [ -n "$pid" ] && kill "$pid" >/dev/null 2>&1
+  rm -f "$VAR/runiu-kb.pid"
+fi
+exit 0

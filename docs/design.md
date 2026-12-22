@@ -1,0 +1,242 @@
+# 儒牛知识库（runiu-kb）设计文档
+
+> 飞牛 fnOS 原生知识库应用。参考懒猫微服「喵喵知识库」（cloud.lazycat.app.meowkb，服务名 lkb v0.0.4）实现，
+> 按飞牛原生 FPK 范式重做。面向个人，后续团队版。
+
+## 0. 用户决策（2026-12-22 确认）
+
+| # | 决策点 | 结论 |
+|---|--------|------|
+| 1 | 打包形态 | **飞牛原生 FPK，不依赖 docker**。自带前后端服务；飞牛已有的 runtime（python3）直接用 |
+| 2 | 用户范围 | **先个人**，后续版本规划团队 |
+| 3 | 扩展能力 | **包含 MCP + CLI + Skill** |
+| 4 | 检索 | **支持远端接入 + 直接支持 FTS5** |
+| 5 | 命名 | **儒牛知识库**（appname: `runiu-kb`） |
+
+## 1. 参考实现指纹（喵喵知识库实测）
+
+服务探测 `meowkb.pcfast.heiyu.space`（懒猫 ingress，仅 `/api/health` 免认证放行）：
+
+```json
+{"status":"ok","service":"lkb","version":"0.0.4",
+ "sqlite":{"ok":true,"version":"3.46.1","fts5":true},
+ "dataDir":"/data","collections":0,"documents":0,"readyDocuments":0,
+ "memories":0,"threads":0,"queue":{"concurrency":1,"queued":0,"processing":false}}
+```
+
+- **技术栈**：FastAPI + uvicorn，数据目录 `/data`，队列并发=1（异步解析任务队列）
+- **数据模型**：`collections`（知识库/空间）→ `documents`（文档）→ `document_chunks`（分块）；另有 `memories`、`threads`、`queue`
+- **检索**：SQLite FTS5 全文检索（无向量库）
+- **认证**：`Www-Authenticate: Bearer`，错误文案「缺少 Authorization: Bearer \<token\> 或合法的应用间委托头」→ 同时接受 Bearer token 和懒猫应用间委托头
+- **来源**：通吃 PDF、Word 与网页；联动懒猫网盘及喵喵搜索多源抓取
+- **关键词**：知识库, AI搜索, PDF解析, OCR, MCP
+
+> 源码本机不可达（`/vol1/@apphome/...` 是懒猫 box 路径，本容器只有 /appvar 根），以上为实测指纹。
+
+## 2. 架构选型
+
+### 2.1 运行时：纯标准库 Python（飞牛原生范式）
+
+飞牛 fnOS 系统自带 python3（实测测试机 3.11.2，sqlite 3.40.1，FTS5 可用）。**不自带依赖、不用 docker**：
+
+- 后端：`http.server.BaseHTTPRequestHandler` + `socketserver.ThreadingMixIn + UnixStreamServer`（仿 runiu-security server.py）
+- 只监听 unix socket（`$TRIM_APPDEST/app.sock`），零 TCP 端口，经飞牛统一网关访问
+- 非 root：`config/privilege` 声明 `run-as: package`
+- 数据目录：`$TRIM_PKGVAR`（飞牛保证包用户可写）
+
+### 2.2 文档解析：纯标准库实现（无 pypdf/python-docx）
+
+| 格式 | 方案 | 说明 |
+|------|------|------|
+| PDF | 纯标准库 PDF 文本提取 | 解析 xref/stream，FlateDecode（zlib）解压，Tj/TJ 操作符提取文本；扫描件（无文本层）标记为需 OCR（Phase2） |
+| Word (.docx) | zipfile + XML 解析 | docx = zip，`word/document.xml` 提取 `<w:t>` 文本节点 |
+| HTML | html.parser | 去 script/style，提取正文文本 |
+| Markdown | 正则清洗 | 去标记符，保留结构 |
+| 纯文本/代码 | 直接读 | utf-8 容错解码 |
+
+### 2.3 分块：段落 + 句子边界（仿 meowkb chunker.py）
+
+- `DEFAULT_CHUNK_SIZE = 800`，`DEFAULT_CHUNK_OVERLAP = 120`
+- 先按段落（空行）切，段落超长再按句子边界（。！？.!?）切，相邻块保留 overlap
+
+### 2.4 检索：FTS5 关键词 + 可选语义
+
+- **MVP**：SQLite FTS5 全文检索（`document_chunks` 建虚拟表，`MATCH` 查询，bm25 排序）
+- **远端接入**：设置页配置 OpenAI 兼容 embedding 端点（base_url + api_key + model），对 chunk 向量化存 `document_chunks.embedding`（JSON 数组），检索时算余弦相似度，与 FTS5 结果融合（RRF 或加权）
+- 未配置 embedding 时纯 FTS5，配置后自动升级为混合检索
+
+### 2.5 认证与远端接入
+
+- **飞牛网关认证**：`X-Trim-Userid` 头识别用户（仿 runiu-security）
+- **Bearer token**：设置页签发 API token，供 CLI / MCP / 远端接入使用（仿 meowkb 双认证）
+- **应用间委托**：飞牛统一网关同组身份连入 socket（`chmod 0o660`）
+
+## 3. 功能范围
+
+### MVP（v0.1.0）
+
+1. **知识库（空间）管理**：创建/重命名/删除知识库，每个知识库独立文档集
+2. **文档上传与管理**：上传 PDF/Word/HTML/MD/TXT，列表、状态（解析中/就绪/失败）、删除、重新解析
+3. **异步解析队列**：上传后入队，后台 worker 解析→分块→入库（仿 meowkb queue，并发=1）
+4. **FTS5 全文检索**：跨知识库/单知识库搜索，高亮摘要
+5. **文档详情**：分块预览、来源信息
+6. **设置页**：embedding 端点配置、API token 签发、关于页
+7. **飞牛桌面入口**：应用中心图标 + 桌面启动
+
+### Phase 2（团队版 + 增强）
+
+- 团队空间与成员权限
+- OCR（扫描件 PDF，调外部 tesseract 或飞牛已有能力）
+- 懒猫网盘/飞牛文件联动抓取（授权目录自动入库）
+- memories / threads（对话记忆沉淀，仿 meowkb）
+- 语义检索调优（重排、多路召回）
+
+### 扩展能力（纳入 MVP 骨架，实现随版本推进）
+
+- **MCP server**：暴露 `kb.search` / `kb.list_collections` / `kb.get_document` 等工具，供飞牛 AI / 外部 agent 调用
+- **CLI**：`runiu-kb` 命令行（search / add / list），走 Bearer token + unix socket
+- **Skill**：飞牛/懒猫 skill 清单，让 agent 能发现并调用知识库能力
+
+## 4. 数据模型（SQLite）
+
+```sql
+-- 知识库（空间）
+CREATE TABLE collections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  description TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+-- 文档
+CREATE TABLE documents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  content_type TEXT DEFAULT '',
+  size_bytes INTEGER DEFAULT 0,
+  sha256 TEXT DEFAULT '',
+  status TEXT DEFAULT 'queued',        -- queued|processing|ready|failed
+  error TEXT DEFAULT '',
+  chunk_count INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+-- 分块（FTS5 虚拟表 + 向量列）
+CREATE TABLE document_chunks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  embedding TEXT DEFAULT NULL          -- JSON float 数组，语义检索用
+);
+CREATE VIRTUAL TABLE document_chunks_fts USING fts5(
+  text, content='document_chunks', content_rowid='id', tokenize='unicode61'
+);
+
+-- 检索日志（可选，用于调优）
+CREATE TABLE search_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  query TEXT, collection_id INTEGER, results INTEGER, ts TEXT DEFAULT (datetime('now'))
+);
+
+-- API token
+CREATE TABLE api_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token TEXT NOT NULL UNIQUE,
+  label TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+```
+
+触发器维护 FTS5 同步（insert/update/delete document_chunks → 同步 fts 表）。
+
+## 5. 后端模块
+
+```
+fpk/app/
+├── server.py          # HTTP 服务（unix socket）+ 路由 + 静态托管 UI
+├── database.py        # SQLite schema + 连接管理（WAL）
+├── chunker.py         # 段落+句子边界分块
+├── extractor.py       # PDF/Word/HTML/MD/TXT 文本提取（纯标准库）
+├── embedder.py        # OpenAI 兼容 embedding 客户端（urllib）
+├── search.py          # FTS5 + 向量混合检索
+├── queue.py           # 异步解析队列（线程 worker，并发=1）
+├── auth.py            # Bearer token + X-Trim-Userid
+├── fnos_api.py        # 飞牛开放 API 客户端（授权目录，复用 runiu-security）
+├── mcp.py             # MCP server（stdio/sse，Phase2 细化）
+├── cli.py             # 命令行入口
+└── ui/                # Vue3 构建产物（desktop_uidir）
+```
+
+## 6. API 设计（仿 meowkb 路由）
+
+```
+GET  /api/health                    # 免认证：status/service/version/sqlite/counts
+GET  /api/collections               # 知识库列表
+POST /api/collections               # 创建知识库 {name, description}
+PATCH /api/collections/<id>         # 重命名/改描述
+DELETE /api/collections/<id>        # 删除
+GET  /api/documents?collection_id=  # 文档列表
+POST /api/documents                 # 上传（multipart 或 base64 JSON）
+GET  /api/documents/<id>            # 文档详情 + 分块预览
+DELETE /api/documents/<id>          # 删除
+POST /api/documents/<id>/reparse    # 重新解析
+GET  /api/search?q=&collection_id=&limit=   # 检索
+GET  /api/settings                  # 设置（embedding 配置、token 列表）
+PUT  /api/settings                  # 更新设置
+POST /api/tokens                    # 签发 API token
+DELETE /api/tokens/<id>             # 吊销
+GET  /api/status                    # 运行状态（队列、解析进度）
+```
+
+认证：除 `/api/health` 外，需 `Authorization: Bearer <token>` 或飞牛网关同组身份。
+
+## 7. 前端（Vue3 + Vite）
+
+仿 runiu-security ui-src 范式：
+- `ui-src/` Vue3 + Vite，构建产物输出到 `fpk/app/ui`（`base: './'`，`emptyOutDir: false`）
+- 页面：知识库浏览 / 文档上传管理 / 搜索 / 设置（embedding + token）/ 关于
+- server.py 静态托管 `ui/`，SPA fallback 到 index.html
+
+## 8. 打包与部署（仿 runiu-security）
+
+- `fpk/manifest`：appname=runiu-kb，desktop_uidir=ui，desktop_applaunchname=runiu-kb.main，ctl_stop=true，source=thirdparty，platform=x86，checkport=false
+- `fpk/config/privilege`：`run-as: package`
+- `fpk/config/resource`：api-scope（trim.file.*，授权目录抓取用）
+- `fpk/cmd/main`：start/stop/status，unix socket + 健康检查（仿 runiu-security）
+- `fpk/cmd/install_init|upgrade_init|uninstall_init`：零特权清理
+- `scripts/pack-fpk.py`：app.tgz（无 app/ 前缀）+ manifest checksum(md5) + ICON + cmd + config
+- `scripts/deploy.sh`：fnpack build（显式 --key/--cert 签名）+ unshare -r uid0 + 真机验证
+- 真机：fnos-testbox（192.168.11.127），经 pod-left 跳板（fnos-ssh）
+
+## 9. 关键约束（飞牛红线）
+
+- 禁止 run-as=root 长期运行服务（run-as=package）
+- 禁止 chmod 777、特权容器
+- 文件接口走飞牛统一网关（unix socket），零 TCP 端口
+- 数据目录 `$TRIM_PKGVAR`，不写 /etc /opt /usr /var/lib
+- 回调脚本永远 exit 0（非零回滚安装）
+- fnpack build 必须显式传 --key/--cert（否则静默无签名包）
+- wizard/install 必须是文件不是目录
+- 图标：桌面读 `/var/apps/<appname>/ICON.PNG`，应用中心用 `ICON_256.PNG`
+
+## 10. 里程碑（实际执行记录，2026-12-22）
+
+| 版本 | 内容 | 真机 E2E |
+|------|------|------|
+| v0.1.0 | MVP：空间/文档/解析队列/FTS5 检索/设置页/桌面入口 | verify_install 15/15 |
+| v0.1.1 | 语义检索（embedding 配置 + 余弦融合）+ MCP server（stdio）+ CLI + Skill；修复桌面打开 404 | verify_install 15/15 |
+| **v0.2.0** | **reparse + OCR（远端 PaddleX 兼容服务，扫描版 PDF 逐页 / 图片直送）+ queue.processing 字段 + 队列 kick 唤醒 + 图片类型上传** | **e2e_testbox 11/11 + verify_install 15/15** |
+| v0.3.0 | 授权目录抓取闭环（fnos_api 已有 user_folders/check_acl/semantic_paths，接 UI+队列）+ memories/threads 模型 | 待做 |
+| v0.4.0 | 团队版（多用户/权限）+ 多源抓取 + 上传类型扩展（.doc/.pptx/.xlsx/.epub） | 待做 |
+
+### v0.2.0 OCR 架构决策
+- 飞牛本机无 OCR 能力：测试机无 tesseract/pdftotext/pdftoppm；飞牛 `ai_manager` gRPC socket 是 root-only，第三方包无权访问 → **必须走远端 OCR 服务**。
+- 协议：`POST {base}/ocr/raw`，`Content-Type: image/png|jpeg`，body=原始字节 → `{"model":"PP-OCRv6_small","results":[{"text","confidence","box"}],"timing"}`（实测 pod-right pp-ocrv6，中文识别置信度 0.93）。404/405 时回退 PaddleX JSON 协议 `POST {base}/ocr {"file":b64,"fileType":1}`。
+- 扫描版 PDF：`extractor.extract` 返回 `("", needs_ocr=True)` → `ocr.ocr_pdf` 解出内嵌图片流（纯标准库解析 PDF XObject，FlateDecode/DCTDecode 均支持）逐页送 OCR → 文本按页拼接 → 正常分块入库，note 记 `扫描版 OCR n/m 页`。
+- 图片文件（png/jpg/bmp/tiff/webp）：ingest 先判 `is_image`，**不经 extractor**（避免 latin-1 兜底把二进制噪声当文本）直送 OCR，note `图片 OCR`。
+- 未配 OCR 时：扫描版/图片置 failed 并给明确文案「请在设置里填写 ocr_base_url」，不留半成品 chunk。
+- 降权跑 CLI/MCP 的测试辅助：`scripts/as_appuser.py`（root 下 `preexec_fn` setgid/setuid，不依赖 sudo -u/runuser/setpriv——测试机 sudoers 不允许 root 再 sudo）。

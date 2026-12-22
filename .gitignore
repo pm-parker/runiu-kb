@@ -1,0 +1,14 @@
+# 运行态 / 构建产物
+fpk/*.fpk
+fpk/app/var/
+fpk/app/appdata/
+fpk/app/__pycache__/
+fpk/app/*.sock
+fpk/app/*.pid
+fpk/app/VERSION
+fpk/app/ui/config
+**/__pycache__/
+*.pyc
+dist/
+.pi-lens/
+tests/fixtures/*.tmp

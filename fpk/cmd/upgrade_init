@@ -1,0 +1,6 @@
+#!/bin/bash
+# 升级初始化。与 install_init 相同，只保证脚本可执行。
+# 升级时 cmd/main 会由飞牛重新拉起，server 启动后自行加载 $TRIM_PKGVAR 里的知识库/设置。
+APP="${TRIM_APPDEST:-/vol1/@appcenter/runiu-kb}"
+chmod +x "$APP"/*.py "$APP"/cmd/* 2>/dev/null
+exit 0
