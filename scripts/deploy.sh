@@ -70,6 +70,8 @@ build() {
   rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
   find app -xdev \( -name '*.sock' -o -name '*.pid' \) -delete
   mkdir -p wizard
+  # UI 静态门禁：onclick/导航引用的函数必须已定义（v0.4.0 曾因 render() 被误删整页全黑，E2E 只 grep 字符串漏检）
+  python3 "$ROOT/scripts/check_ui.py" app/ui/index.html || { echo "UI 静态检查失败" >&2; exit 1; }
   [ -f wizard/README ] || printf '# 本应用无安装向导（无需用户填写端口/路径）\n# fnpack 打包检查要求 wizard/ 目录存在，保留本文件占位。\n' > wizard/README
   chmod +x cmd/*
   if [ "${NOSIGN:-0}" = 1 ]; then

@@ -15,6 +15,8 @@ import sqlite3
 c=sqlite3.connect('file:/vol1/@appdata/runiu-kb/runiu-kb.db?mode=ro', uri=True)
 print(c.execute('select token from api_tokens order by id limit 1').fetchone()[0])")
 C="curl -s --unix-socket $S"; H="Authorization: Bearer $TOK"; J='Content-Type: application/json'
+VER=$(cat $APP/VERSION 2>/dev/null || curl -s --unix-socket $S http://x/api/health | python3 -c 'import sys,json; print(json.load(sys.stdin)["version"])')
+echo "  installed version=$VER"
 j(){ python3 -c "import json,sys; d=json.load(sys.stdin); $1"; }
 P=0; F=0
 ok(){ echo "  ✓ $1"; P=$((P+1)); }; ng(){ echo "  ✗ $1"; F=$((F+1)); }
@@ -118,7 +120,7 @@ MCP=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"pr
 echo "$MCP" | grep -q '"kb.add_source"' && ok "MCP tools/list 含 kb.add_source" || ng "MCP 缺 kb.add_source"
 echo "$MCP" | grep -q '"kb.add_memory"' && ok "MCP tools/list 含 kb.add_memory" || ng "MCP 缺 kb.add_memory"
 echo "$MCP" | grep -q '"kb.save_thread"' && ok "MCP tools/list 含 kb.save_thread" || ng "MCP 缺 kb.save_thread"
-echo "$MCP" | grep -q '"serverInfo": {"name": "runiu-kb", "version": "0.4.0"}' && ok "MCP serverInfo version 0.4.0" || ng "MCP version 不是 0.4.0"
+echo "$MCP" | grep -q "\"serverInfo\": {\"name\": \"runiu-kb\", \"version\": \"$VER\"}" && ok "MCP serverInfo version $VER" || ng "MCP version 与安装版本 $VER 不一致"
 echo "$MCP" | grep -q '"id": 3, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_memories 可调用" || ng "MCP kb.list_memories 异常"
 echo "$MCP" | grep -q '"id": 4, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_sources 可调用" || ng "MCP kb.list_sources 异常"
 echo "$MCP" | grep -q '"id": 5, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_threads 可调用" || ng "MCP kb.list_threads 异常"
@@ -169,11 +171,20 @@ CODE=$($C http://x/api/collections/$PC -H "$U2" -o /dev/null -w '%{http_code}' <
 $C -X DELETE http://x/api/collections/$PC -H "$U1" -o /dev/null </dev/null; ok "清理私有库"
 echo "$HTML" | grep -q 'views.users' && ok "index.html 含用户管理视图" || ng "缺用户管理视图"
 echo "$HTML" | grep -q 'openMembers' && ok "index.html 含成员管理" || ng "缺成员管理"
+# UI 静态门禁：把真机取到的 HTML 喂给 check_ui.py（随本脚本一起 scp 到 /tmp/kbfix/）
+# v0.4.0 曾因 render() 被误删整页全黑，grep 字符串漏检
+echo "$HTML" > /tmp/e2e_index.html
+if [ -f /tmp/kbfix/check_ui.py ]; then
+  UIR=$(python3 /tmp/kbfix/check_ui.py /tmp/e2e_index.html 2>&1 | tail -1); echo "  $UIR"
+  echo "$UIR" | grep -q '^PASS' && ok "UI 静态门禁（所有 on* 处理函数/导航视图已定义）" || ng "UI 静态门禁失败"
+else
+  ng "check_ui.py 未上传到 /tmp/kbfix/（无法做 UI 静态门禁）"
+fi
 echo "## 12c. MCP/CLI v0.4.0 工具"; cd /tmp
 MCP=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kb.list_users","arguments":{}}}' | TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/mcp.py 2>&1)
 echo "$MCP" | grep -q '"kb.add_member"' && ok "MCP 含 kb.add_member" || ng "MCP 缺 kb.add_member"
 echo "$MCP" | grep -q '"kb.list_users"' && ok "MCP 含 kb.list_users" || ng "MCP 缺 kb.list_users"
-echo "$MCP" | grep -q '"version": "0.4.0"' && ok "MCP serverInfo 0.4.0" || ng "MCP version 非 0.4.0"
+echo "$MCP" | grep -q "\"version\": \"$VER\"" && ok "MCP serverInfo $VER" || ng "MCP version 与安装版本 $VER 不一致"
 echo "$MCP" | grep -q '"id": 3, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_users 可调用" || ng "MCP kb.list_users 异常"
 A() { TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py "$@"; }
 CLIU=$(A python3 $APP/cli.py users </dev/null 2>&1); echo "$CLIU" | grep -q '"items": \[' && ok "CLI users" || ng "CLI users 异常"

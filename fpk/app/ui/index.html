@@ -611,6 +611,20 @@ async function uploadFiles(files) {
   render();
 }
 
+async function render() {
+  document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("on", a.dataset.view === state.view));
+  const main = document.getElementById("main");
+  main.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    main.innerHTML = await views[state.view]();
+    setupUpload();
+  } catch(e) {
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    main.innerHTML = '<div class="empty" style="color:var(--err)">加载失败：' + esc(e.message) + "</div>";
+  }
+}
+
 // ---------- Modal ----------
 function showModal(title, html) {
   const bg = document.createElement("div"); bg.className = "modal-bg"; bg.id = "modalBg";
