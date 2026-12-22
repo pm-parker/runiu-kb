@@ -230,8 +230,20 @@ GET  /api/status                    # 运行状态（队列、解析进度）
 | v0.1.0 | MVP：空间/文档/解析队列/FTS5 检索/设置页/桌面入口 | verify_install 15/15 |
 | v0.1.1 | 语义检索（embedding 配置 + 余弦融合）+ MCP server（stdio）+ CLI + Skill；修复桌面打开 404 | verify_install 15/15 |
 | **v0.2.0** | **reparse + OCR（远端 PaddleX 兼容服务，扫描版 PDF 逐页 / 图片直送）+ queue.processing 字段 + 队列 kick 唤醒 + 图片类型上传** | **e2e_testbox 11/11 + verify_install 15/15** |
-| v0.3.0 | 授权目录抓取闭环（fnos_api 已有 user_folders/check_acl/semantic_paths，接 UI+队列）+ memories/threads 模型 | 待做 |
-| v0.4.0 | 团队版（多用户/权限）+ 多源抓取 + 上传类型扩展（.doc/.pptx/.xlsx/.epub） | 待做 |
+| v0.3.0 | 授权目录抓取闭环（crawler.py 增量扫描 + 周期调度 + 越界防护 + sha 判重；飞牛 ACL 授权 + 包用户 POSIX 直读）+ memories/threads 模型 + 全库搜索修复（collectionId 缺省被当成 0） | e2e_testbox 49/49 + verify_install 15/15 |
+| **v0.4.0** | **团队多用户与权限：飞牛网关注入 `X-Trim-Userid` 自动建档、私有/共享知识库、reader/editor/admin/owner 四级角色、全库检索按权限隔离、用户管理页；MCP/CLI 同步 5 个权限工具；单连接 db 修复 fd 泄漏** | **e2e_testbox 87/87 + verify_install 15/15** |
+
+### v0.3.0 授权目录机制（测试机全链路实证）
+- **真实机制 = ACL 授权 + 包用户 POSIX 直读**，不是 API 代理读文件。`trim.file.list/read` 均 Not Found；`fnos_api.user_folders(uid)`（`trim.file.getUserAccessibleFolders`，uid=0 报 Appstore Error，需用本机普通用户 uid 1000）+ `shared_folders()` 返回授权根列表。
+- crawler 只读原文件（复制入库解析，不改原文件）；sha256 判重；授权回收后目录自动标错并暂停；后台调度器每 60s 检查到期源；源路径必须在 `authorized_roots()` 内（`is_under`）。
+
+### v0.4.0 权限模型
+- **零迁移设计**：`collections.owner_uid` 默认 0 = 全局共享（老数据人人可编辑）；`visibility` shared/private；`collection_members(collection_id, uid, role)` 四级 reader<editor<admin<owner；`users(uid, username, role owner/admin/member, disabled)`。
+- **超级视角**：Bearer token（远端接入）或 uid=0（后台调度）= owner，不受角色限制；飞牛网关注入 uid 的登录用户按角色校验（`_require(cid, need)`）。
+- **隔离范围**：知识库列表只返回可见库；文档列表/搜索全库模式过滤无权结果；搜索指定库需 reader；上传/删除/reparse 需 editor；改库需 admin；删库/成员管理需 owner；用户管理需 admin（改角色需 owner）。
+- **踩坑**：`_q_int` 的 default 之前固定 0，导致 `collectionId` 缺省时变成 `collection_id=0` 永远无命中（v0.1.0 就存在，所有测试都带 `--collection 1` 所以没暴露）；现显式传 `default=None` 表示「不限制」。
+- **踩坑**：HTTP handler 每请求一个线程，`threading.local` 缓存 sqlite 连接会无限泄 fd（实测 5 分钟 90+ fd）→ 改单连接 + RLock（`check_same_thread=False`），知识库写入量小完全够用。
+- v0.4.0 未纳入（推 v0.5.0）：多源抓取（联动搜索）、上传类型扩展（.doc/.pptx/.xlsx/.epub）。
 
 ### v0.2.0 OCR 架构决策
 - 飞牛本机无 OCR 能力：测试机无 tesseract/pdftotext/pdftoppm；飞牛 `ai_manager` gRPC socket 是 root-only，第三方包无权访问 → **必须走远端 OCR 服务**。

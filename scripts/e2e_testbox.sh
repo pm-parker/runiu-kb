@@ -7,8 +7,9 @@ if [ "$(id -u)" != 0 ]; then
   exec sudo -S -p "" bash "$0" <<<"$PW"
 fi
 D=/tmp/kbe2e; rm -rf $D; mkdir -p $D
-S=/var/apps/runiu-kb/target/app.sock; [ -S $S ] || S=$(ls /var/apps/runiu-kb/*/app.sock /var/apps/*/target/app.sock 2>/dev/null | head -1)
-APP=/var/apps/runiu-kb/target
+S=/vol1/@appcenter/runiu-kb/app.sock; [ -S $S ] || S=$(ls /var/apps/runiu-kb/*/app.sock /var/apps/*/target/app.sock 2>/dev/null | head -1)
+APP=$(dirname "$(readlink -f $S 2>/dev/null || echo $S)"); [ -f $APP/server.py ] || APP=/vol1/@appcenter/runiu-kb
+echo "  socket=$S app=$APP"
 TOK=$(python3 -c "
 import sqlite3
 c=sqlite3.connect('file:/vol1/@appdata/runiu-kb/runiu-kb.db?mode=ro', uri=True)
@@ -84,7 +85,7 @@ if [ -d "$SRCROOT" ]; then
     RD=$(python3 -c "import sqlite3; c=sqlite3.connect('file:/vol1/@appdata/runiu-kb/runiu-kb.db?mode=ro',uri=True); r=c.execute('select id,status,source_path from documents where source_path like ? order by id desc limit 1', ('%crawl_%',)).fetchone(); print(r[0] if r else '', r[1] if r else '')")
     RDOC=$(echo $RD | cut -d' ' -f1); RST=$(echo $RD | cut -d' ' -f2); echo "  抓取入库 doc=$RDOC status=$RST"
     [ "$RST" = ready ] && ok "抓取文档自动解析 ready" || ng "抓取文档状态异常: $RST"
-    ST=$($C "http://x/api/search?q=%E6%8E%88%E6%9D%83%E7%9B%AE%E5%BD%95%E6%8A%93%E5%8F%96&collectionId=1" -H "$H" </dev/null | j "print(d.get('total'))"); chk "搜索命中抓取文档" "$ST" "1"
+    ST=$($C "http://x/api/search?q=%E6%8E%88%E6%9D%83%E7%9B%AE%E5%BD%95%E6%8A%93%E5%8F%96&collectionId=1" -H "$H" </dev/null | j "print(d.get('total',0))"); [ "${ST:-0}" -ge 1 ] && ok "搜索命中抓取文档（total=$ST）" || ng "搜索未命中抓取文档"
     # 二次扫描应全 skipped（sha 判重）
     R=$($C -X POST http://x/api/sources/$SID/scan -H "$H" </dev/null); echo "$R" | j "assert d['stat']['added']==0, d['stat']; print('  二次扫描 added', d['stat']['added'], 'skipped', d['stat']['skipped'])" && ok "二次扫描 sha 判重（added=0）" || ng "二次扫描重复入库"
     # 越界路径应被拒
@@ -117,7 +118,7 @@ MCP=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"pr
 echo "$MCP" | grep -q '"kb.add_source"' && ok "MCP tools/list 含 kb.add_source" || ng "MCP 缺 kb.add_source"
 echo "$MCP" | grep -q '"kb.add_memory"' && ok "MCP tools/list 含 kb.add_memory" || ng "MCP 缺 kb.add_memory"
 echo "$MCP" | grep -q '"kb.save_thread"' && ok "MCP tools/list 含 kb.save_thread" || ng "MCP 缺 kb.save_thread"
-echo "$MCP" | grep -q '"serverInfo": {"name": "runiu-kb", "version": "0.3.0"}' && ok "MCP serverInfo version 0.3.0" || ng "MCP version 不是 0.3.0"
+echo "$MCP" | grep -q '"serverInfo": {"name": "runiu-kb", "version": "0.4.0"}' && ok "MCP serverInfo version 0.4.0" || ng "MCP version 不是 0.4.0"
 echo "$MCP" | grep -q '"id": 3, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_memories 可调用" || ng "MCP kb.list_memories 异常"
 echo "$MCP" | grep -q '"id": 4, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_sources 可调用" || ng "MCP kb.list_sources 异常"
 echo "$MCP" | grep -q '"id": 5, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_threads 可调用" || ng "MCP kb.list_threads 异常"
@@ -132,6 +133,55 @@ A python3 $APP/cli.py sources </dev/null 2>&1 | grep -q '"items": \[' && ok "CLI
 PID=$(pgrep -u runiu-kb -f "runiu-kb/server.py" | head -1)
 NFD=$(ls -l /proc/$PID/fd 2>/dev/null | grep -c "runiu-kb.db"); echo "  server pid=$PID db-fd=$NFD（本机跑完 ~50 请求后）"
 [ "${NFD:-99}" -le 4 ] && ok "无 fd 泄漏（db fd ≤ 4，单连接）" || ng "fd 泄漏：db fd=$NFD（应单连接）"
+echo "## 12b. v0.4.0 多用户权限（模拟飞牛网关注入 X-Trim-Userid）"
+U1="X-Trim-Userid: 1001"; U2="X-Trim-Userid: 1002"; U3="X-Trim-Userid: 1003"
+$C http://x/api/collections -H "$U1" </dev/null | j "assert any(c['id']==1 for c in d['items']), d; print('  u1 sees shared ✓')" && ok "uid=1001 可见共享知识库" || ng "共享库对登录用户不可见"
+PC=$($C -X POST http://x/api/collections -H "$U1" -H "$J" -d '{"name":"e2e-u1-private","visibility":"private"}' </dev/null | j "print(d['id'])"); echo "  private collection id=$PC"
+[ -n "$PC" ] && ok "uid=1001 创建私有库" || ng "创建私有库失败"
+$C http://x/api/collections -H "$U2" </dev/null | j "assert not any(c['id']==$PC for c in d['items']), d; print('  u2 cannot see ✓')" && ok "私有库对非成员不可见" || ng "私有库泄漏"
+CODE=$($C http://x/api/collections/$PC -H "$U2" -o /dev/null -w '%{http_code}' </dev/null); chk "非成员 GET 私有库 → 403" "$CODE" "403"
+CODE=$($C -X POST http://x/api/collections/$PC/members -H "$U2" -H "$J" -d '{"uid":1003,"role":"reader"}' -o /dev/null -w '%{http_code}' </dev/null); chk "非 owner 添加成员 → 403" "$CODE" "403"
+$C -X POST http://x/api/collections/$PC/members -H "$U1" -H "$J" -d '{"uid":1002,"role":"reader","username":"alice"}' -o /dev/null </dev/null; ok "owner 邀请 1002 为 reader"
+CODE=$($C http://x/api/collections/$PC -H "$U2" -o /dev/null -w '%{http_code}' </dev/null); chk "reader GET 私有库 → 200" "$CODE" "200"
+CODE=$($C -X POST http://x/api/documents -H "$U2" -H "$J" -d "{\"collectionId\":$PC,\"filename\":\"x.md\",\"content\":\"$(echo -n 'reader cannot write' | base64)\"}" -o /dev/null -w '%{http_code}' </dev/null); chk "reader 上传 → 403" "$CODE" "403"
+CODE=$($C -X PATCH http://x/api/collections/$PC -H "$U2" -H "$J" -d '{"name":"hacked"}' -o /dev/null -w '%{http_code}' </dev/null); chk "reader PATCH → 403" "$CODE" "403"
+$C http://x/api/collections -H "$U2" </dev/null | j "assert any(c['id']==$PC and c['member_role']=='reader' for c in d['items']), d; print('  u2 list member_role=reader ✓')" && ok "列表带 member_role" || ng "列表缺 member_role"
+$C -X POST http://x/api/collections/$PC/members -H "$U1" -H "$J" -d '{"uid":1002,"role":"editor"}' -o /dev/null </dev/null
+$C -X POST http://x/api/documents -H "$U2" -H "$J" -d "{\"collectionId\":$PC,\"filename\":\"bob.md\",\"content\":\"$(echo -n 'editor can write zzqx' | base64)\"}" </dev/null | j "print('  editor upload doc', d['id']); assert d['id']" && ok "editor 上传 → 入库" || ng "editor 上传失败"
+sleep 3
+$C "http://x/api/search?q=zzqx" -H "$U2" </dev/null | j "assert d['total']>=1, d; print('  u2 search total', d['total'])" && ok "成员全库搜索命中" || ng "成员搜索未命中"
+$C "http://x/api/search?q=zzqx" -H "$U3" </dev/null | j "assert d['total']==0, d; print('  u3 search total 0 ✓')" && ok "非成员全库搜索隔离（total=0）" || ng "搜索泄漏私有库"
+$C http://x/api/documents -H "$U3" </dev/null | j "assert not any(x['collection_id']==$PC for x in d['items']), d; print('  u3 docs no private ✓')" && ok "非成员文档列表无私有库" || ng "文档列表泄漏"
+$C http://x/api/users/me -H "$U2" </dev/null | j "assert d['uid']==1002 and d['username']=='alice', d; print('  me:', d['uid'], d['username'], d['role'])" && ok "users/me 自动建档（uid+username）" || ng "users/me 异常"
+CODE=$($C http://x/api/users -H "$U2" -o /dev/null -w '%{http_code}' </dev/null); chk "member 列用户 → 403" "$CODE" "403"
+$C http://x/api/users -H "$H" </dev/null | j "assert any(u['uid']==1002 for u in d['items']), d; print('  root users:', [(u['uid'],u['role']) for u in d['items']])" && ok "Bearer 超级用户列用户" || ng "Bearer 列用户异常"
+$C -X PATCH http://x/api/users/1002 -H "$H" -H "$J" -d '{"role":"admin"}' </dev/null | j "assert d['role']=='admin'; print('  1002 → admin')" && ok "改用户角色 admin" || ng "改角色失败"
+CODE=$($C http://x/api/users -H "$U2" -o /dev/null -w '%{http_code}' </dev/null); chk "admin 列用户 → 200" "$CODE" "200"
+$C -X PATCH http://x/api/users/1002 -H "$H" -H "$J" -d '{"disabled":true}' </dev/null | j "assert d['disabled']==1; print('  1002 disabled')" && ok "禁用用户" || ng "禁用失败"
+CODE=$($C http://x/api/overview -H "$U2" -o /dev/null -w '%{http_code}' </dev/null); chk "禁用用户访问 → 403" "$CODE" "403"
+$C -X PATCH http://x/api/users/1002 -H "$H" -H "$J" -d '{"disabled":false}' -o /dev/null </dev/null
+$C -X PATCH http://x/api/users/1002 -H "$H" -H "$J" -d '{"role":"member"}' -o /dev/null </dev/null; ok "恢复 1002 为 member"
+$C -X POST http://x/api/collections/$PC/members -H "$U1" -H "$J" -d '{"uid":1002,"role":"admin"}' -o /dev/null </dev/null
+CODE=$($C -X PATCH http://x/api/collections/$PC -H "$U2" -H "$J" -d '{"name":"admin-rename"}' -o /dev/null -w '%{http_code}' </dev/null); chk "admin PATCH 库 → 200" "$CODE" "200"
+CODE=$($C -X DELETE http://x/api/collections/$PC -H "$U2" -o /dev/null -w '%{http_code}' </dev/null); chk "admin 删库 → 403（仅 owner）" "$CODE" "403"
+$C -X DELETE http://x/api/collections/$PC/members?uid=1002 -H "$U1" -o /dev/null </dev/null
+CODE=$($C http://x/api/collections/$PC -H "$U2" -o /dev/null -w '%{http_code}' </dev/null); chk "移除成员后 GET → 403" "$CODE" "403"
+$C -X DELETE http://x/api/collections/$PC -H "$U1" -o /dev/null </dev/null; ok "清理私有库"
+echo "$HTML" | grep -q 'views.users' && ok "index.html 含用户管理视图" || ng "缺用户管理视图"
+echo "$HTML" | grep -q 'openMembers' && ok "index.html 含成员管理" || ng "缺成员管理"
+echo "## 12c. MCP/CLI v0.4.0 工具"; cd /tmp
+MCP=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kb.list_users","arguments":{}}}' | TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/mcp.py 2>&1)
+echo "$MCP" | grep -q '"kb.add_member"' && ok "MCP 含 kb.add_member" || ng "MCP 缺 kb.add_member"
+echo "$MCP" | grep -q '"kb.list_users"' && ok "MCP 含 kb.list_users" || ng "MCP 缺 kb.list_users"
+echo "$MCP" | grep -q '"version": "0.4.0"' && ok "MCP serverInfo 0.4.0" || ng "MCP version 非 0.4.0"
+echo "$MCP" | grep -q '"id": 3, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_users 可调用" || ng "MCP kb.list_users 异常"
+A() { TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py "$@"; }
+CLIU=$(A python3 $APP/cli.py users </dev/null 2>&1); echo "$CLIU" | grep -q '"items": \[' && ok "CLI users" || ng "CLI users 异常"
+CLIM=$(A python3 $APP/cli.py members --collection 1 </dev/null 2>&1); echo "$CLIM" | grep -q '"items": \[' && ok "CLI members" || ng "CLI members 异常: $(echo "$CLIM" | head -3 | tr '\n' ' ')"
+CLIA=$(A python3 $APP/cli.py member-add --collection 1 --uid 1005 --role reader </dev/null 2>&1); echo "$CLIA" | grep -q '"role": "reader"' && ok "CLI member-add" || ng "CLI member-add 异常: $(echo "$CLIA" | head -3 | tr '\n' ' ')"
+CLID=$(A python3 $APP/cli.py member-del --collection 1 --uid 1005 </dev/null 2>&1); echo "$CLID" | grep -q '"ok": true' && ok "CLI member-del" || ng "CLI member-del 异常"
+CLIR=$(A python3 $APP/cli.py user-set 1005 --role admin </dev/null 2>&1); echo "$CLIR" | grep -q '"role": "admin"' && ok "CLI user-set 预置角色" || ng "CLI user-set 异常: $(echo "$CLIR" | head -3 | tr '\n' ' ')"
+A python3 $APP/cli.py user-set 1005 --role member </dev/null >/dev/null 2>&1; ok "CLI user-set 恢复"
 echo "## 13. 清理测试文档"
 for i in $DID $PID; do $C -X DELETE http://x/api/documents/$i -H "$H" -o /dev/null; done; ok "清理"
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

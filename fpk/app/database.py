@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -28,8 +28,29 @@ CREATE TABLE IF NOT EXISTS collections (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
   description TEXT NOT NULL DEFAULT '',
+  owner_uid INTEGER NOT NULL DEFAULT 0,
+  visibility TEXT NOT NULL DEFAULT 'shared',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- v0.4.0 多用户：飞牛 uid 由网关注入不可伪造，首次见到自动建档。role: owner/admin/member
+CREATE TABLE IF NOT EXISTS users (
+  uid INTEGER PRIMARY KEY,
+  username TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'member',
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_seen_at TEXT NOT NULL DEFAULT ''
+);
+
+-- v0.4.0 空间成员（团队版：一个知识库可邀请多个 uid）
+CREATE TABLE IF NOT EXISTS collection_members (
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  uid INTEGER NOT NULL,
+  role TEXT NOT NULL DEFAULT 'reader',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (collection_id, uid)
 );
 
 CREATE TABLE IF NOT EXISTS documents (
@@ -203,29 +224,63 @@ class Database:
         if "source_mtime" not in cols:
             conn.execute("ALTER TABLE documents ADD COLUMN source_mtime INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_documents_source_path ON documents(source_path)")
+        # v0.4.0 多用户：owner_uid=0 表示全局共享（老数据零迁移）
+        ccols = {r["name"] for r in conn.execute("PRAGMA table_info(collections)").fetchall()}
+        if "owner_uid" not in ccols:
+            conn.execute("ALTER TABLE collections ADD COLUMN owner_uid INTEGER NOT NULL DEFAULT 0")
+        if "visibility" not in ccols:
+            conn.execute("ALTER TABLE collections ADD COLUMN visibility TEXT NOT NULL DEFAULT 'shared'")
 
     # ---------------- collections ----------------
-    def list_collections(self):
+    def list_collections(self, uid: int = 0):
+        """uid 可见的知识库：全局共享(owner_uid=0) + 自己拥有 + 被邀请为成员。uid=0（Bearer token/CLI）看全部。"""
         conn = self._conn()
-        rows = conn.execute(
-            "SELECT c.*, "
-            "(SELECT COUNT(*) FROM documents d WHERE d.collection_id = c.id) AS doc_count, "
-            "(SELECT COUNT(*) FROM documents d WHERE d.collection_id = c.id AND d.status = 'ready') AS ready_count "
-            "FROM collections c ORDER BY c.updated_at DESC"
-        ).fetchall()
+        if uid:
+            rows = conn.execute(
+                "SELECT c.*, "
+                "(SELECT COUNT(*) FROM documents d WHERE d.collection_id = c.id) AS doc_count, "
+                "(SELECT COUNT(*) FROM documents d WHERE d.collection_id = c.id AND d.status = 'ready') AS ready_count, "
+                "COALESCE((SELECT role FROM collection_members m WHERE m.collection_id = c.id AND m.uid = ?), '') AS member_role "
+                "FROM collections c "
+                "WHERE c.owner_uid = 0 OR c.owner_uid = ? "
+                "OR EXISTS(SELECT 1 FROM collection_members m WHERE m.collection_id = c.id AND m.uid = ?) "
+                "ORDER BY c.updated_at DESC",
+                (uid, uid, uid),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT c.*, "
+                "(SELECT COUNT(*) FROM documents d WHERE d.collection_id = c.id) AS doc_count, "
+                "(SELECT COUNT(*) FROM documents d WHERE d.collection_id = c.id AND d.status = 'ready') AS ready_count, "
+                "'' AS member_role "
+                "FROM collections c ORDER BY c.updated_at DESC"
+            ).fetchall()
         return [dict(r) for r in rows]
+
+    def collection_role(self, cid: int, uid: int) -> str:
+        """返回 uid 对知识库的角色：owner / admin / editor / reader / ''（无权）。uid=0 为超级权限 owner。"""
+        c = self.get_collection(cid)
+        if not c:
+            return ""
+        if not uid or c["owner_uid"] == uid:
+            return "owner"
+        conn = self._conn()
+        m = conn.execute("SELECT role FROM collection_members WHERE collection_id = ? AND uid = ?", (cid, uid)).fetchone()
+        if m:
+            return m["role"]
+        return "editor" if c["owner_uid"] == 0 else ""
 
     def get_collection(self, cid: int):
         conn = self._conn()
         r = conn.execute("SELECT * FROM collections WHERE id = ?", (cid,)).fetchone()
         return dict(r) if r else None
 
-    def create_collection(self, name: str, description: str = ""):
+    def create_collection(self, name: str, description: str = "", owner_uid: int = 0, visibility: str = "shared"):
         conn = self._conn()
         with self._write_lock:
             cur = conn.execute(
-                "INSERT INTO collections(name, description) VALUES (?, ?)",
-                (name.strip(), description.strip()),
+                "INSERT INTO collections(name, description, owner_uid, visibility) VALUES (?, ?, ?, ?)",
+                (name.strip(), description.strip(), int(owner_uid), visibility),
             )
             conn.commit()
             rid = cur.lastrowid
@@ -752,3 +807,81 @@ class Database:
 
     def count_threads(self) -> int:
         return int(self._conn().execute("SELECT COUNT(*) FROM threads").fetchone()[0])
+
+    # ---------------- v0.4.0 users / members（团队版） ----------------
+    def upsert_user(self, uid: int, username: str = "") -> dict:
+        """飞牛网关注入的 uid 首次见到自动建档；已存在则更新 last_seen_at。"""
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute(
+                "INSERT INTO users(uid, username) VALUES (?, ?) "
+                "ON CONFLICT(uid) DO UPDATE SET last_seen_at = datetime('now')"
+                ", username = CASE WHEN excluded.username != '' THEN excluded.username ELSE users.username END",
+                (int(uid), username or ""),
+            )
+            conn.commit()
+        r = conn.execute("SELECT * FROM users WHERE uid = ?", (int(uid),)).fetchone()
+        return dict(r) if r else {}
+
+    def get_user(self, uid: int):
+        r = self._conn().execute("SELECT * FROM users WHERE uid = ?", (int(uid),)).fetchone()
+        return dict(r) if r else None
+
+    def list_users(self) -> list:
+        rows = self._conn().execute("SELECT * FROM users ORDER BY created_at").fetchall()
+        return [dict(r) for r in rows]
+
+    def set_user_role(self, uid: int, role: str, disabled: int | None = None) -> bool:
+        if role not in ("owner", "admin", "member"):
+            raise ValueError("role 非法: %r" % role)
+        conn = self._conn()
+        with self._write_lock:
+            # 未建档的 uid（从未登录过的飞牛用户）允许预置角色：先建档再改
+            conn.execute("INSERT OR IGNORE INTO users(uid, username, role) VALUES (?, '', 'member')", (int(uid),))
+            if disabled is None:
+                conn.execute("UPDATE users SET role = ? WHERE uid = ?", (role, int(uid)))
+            else:
+                conn.execute("UPDATE users SET role = ?, disabled = ? WHERE uid = ?", (role, int(bool(disabled)), int(uid)))
+            conn.commit()
+            return True
+
+    def list_members(self, cid: int) -> list:
+        rows = self._conn().execute(
+            "SELECT m.*, COALESCE(u.username, '') AS username FROM collection_members m "
+            "LEFT JOIN users u ON u.uid = m.uid WHERE m.collection_id = ? ORDER BY m.created_at",
+            (cid,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def add_member(self, cid: int, uid: int, role: str = "reader") -> bool:
+        if role not in ("admin", "editor", "reader"):
+            raise ValueError("member role 非法: %r" % role)
+        c = self.get_collection(cid)
+        if not c:
+            return False
+        if c["owner_uid"] == uid:
+            raise ValueError("不能把 owner 加为成员")
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute(
+                "INSERT INTO collection_members(collection_id, uid, role) VALUES (?, ?, ?) "
+                "ON CONFLICT(collection_id, uid) DO UPDATE SET role = excluded.role",
+                (cid, int(uid), role),
+            )
+            conn.commit()
+        return True
+
+    def remove_member(self, cid: int, uid: int) -> bool:
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute("DELETE FROM collection_members WHERE collection_id = ? AND uid = ?", (cid, int(uid)))
+            conn.commit()
+            return conn.total_changes > 0
+
+    def set_collection_owner(self, cid: int, uid: int) -> bool:
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute("DELETE FROM collection_members WHERE collection_id = ? AND uid = ?", (cid, int(uid)))
+            conn.execute("UPDATE collections SET owner_uid = ? WHERE id = ?", (int(uid), cid))
+            conn.commit()
+            return conn.total_changes > 0

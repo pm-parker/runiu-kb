@@ -27,9 +27,32 @@ APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.3.0"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.4.0"}
 
 TOOLS = [
+    {
+        "name": "kb.list_users",
+        "description": "列出已建档的飞牛用户及角色（owner/admin/member）",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "kb.list_members",
+        "description": "列出某知识库的成员及角色",
+        "inputSchema": {"type": "object", "required": ["collectionId"], "properties": {"collectionId": {"type": "integer"}}},
+    },
+    {
+        "name": "kb.add_member",
+        "description": "邀请成员到知识库（role: reader 只读 / editor 可写 / admin 可管理）",
+        "inputSchema": {"type": "object", "required": ["collectionId", "uid"], "properties": {
+            "collectionId": {"type": "integer"}, "uid": {"type": "integer"},
+            "role": {"type": "string", "enum": ["reader", "editor", "admin"]}}},
+    },
+    {
+        "name": "kb.remove_member",
+        "description": "移除知识库成员",
+        "inputSchema": {"type": "object", "required": ["collectionId", "uid"], "properties": {
+            "collectionId": {"type": "integer"}, "uid": {"type": "integer"}}},
+    },
     {
         "name": "kb.health",
         "description": "服务健康检查 + 统计（collections/documents/queue）",
@@ -252,6 +275,33 @@ def _tool_threads(db: Database, name: str, args: dict):
     return {"threadId": tid, "messageId": mid, "thread": db.get_thread(tid)}
 
 
+def _tool_acl(db: Database, name: str, args: dict):
+    """v0.4.0 团队权限：用户与知识库成员（MCP 走 Bearer/本地 = 超级视角）。"""
+    if name == "kb.list_users":
+        return {"items": db.list_users()}
+    cid = _cid(args)
+    if name == "kb.list_members":
+        if not cid:
+            return {"error": "collectionId 必填"}
+        return {"ownerUid": (db.get_collection(cid) or {}).get("owner_uid"), "items": db.list_members(cid)}
+    uid = _cid(args, "uid")
+    if not cid or not uid:
+        return {"error": "collectionId 与 uid 必填"}
+    if name == "kb.add_member":
+        role = args.get("role") or "reader"
+        if role not in ("reader", "editor", "admin"):
+            return {"error": "role 必须是 reader/editor/admin"}
+        try:
+            db.add_member(cid, uid, role)
+        except ValueError as e:
+            return {"error": str(e)}
+        return {"ok": True, "collectionId": cid, "uid": uid, "role": role}
+    if name == "kb.remove_member":
+        db.remove_member(cid, uid)
+        return {"ok": True, "collectionId": cid, "uid": uid}
+    return {"error": "unknown tool %s" % name}
+
+
 def _ensure_token(db: Database) -> str:
     """确保有默认 token（供远端接入/CLI/MCP 使用）。"""
     return auth.ensure_default_token(db)
@@ -332,6 +382,8 @@ def _handle_tool(db: Database, name: str, args: dict):
         return _tool_memories(db, name, args)
     if "thread" in name:
         return _tool_threads(db, name, args)
+    if name in ("kb.list_users", "kb.list_members", "kb.add_member", "kb.remove_member"):
+        return _tool_acl(db, name, args)
     return {"error": "未知工具", "tool": name}
 
 

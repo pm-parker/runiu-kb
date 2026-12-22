@@ -125,17 +125,18 @@ def _content_type(filename: str) -> str:
 
 
 # ------------------------------------------------------------------ collections
-def list_collections():
-    return _db.list_collections()
+def list_collections(uid: int = 0):
+    return _db.list_collections(uid)
 
 
-def create_collection(body: dict):
+def create_collection(body: dict, uid: int = 0):
     name = (body.get("name") or "").strip()
     if not name:
         raise ApiError("VALIDATION", "name 必填", 422)
     if len(name) > 200:
         raise ApiError("VALIDATION", "name 过长（≤200）", 422)
-    cid = _db.create_collection(name, body.get("description") or "")
+    visibility = str(body.get("visibility")) if body.get("visibility") in ("shared", "private") else "shared"
+    cid = _db.create_collection(name, body.get("description") or "", owner_uid=uid, visibility=visibility)
     return _db.get_collection(cid), 201
 
 
@@ -538,6 +539,14 @@ class ApiError(Exception):
         self.code, self.message, self.http, self.fields = code, message, http, fields
 
 
+def _int_or(v) -> int:
+    """宽松转 int：None/''/非法 → 0（表示「无/全库」）。"""
+    try:
+        return int(v) if v not in (None, "") else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 @overload
 def _q_int(d: dict, key: str) -> int: ...
 @overload
@@ -689,6 +698,20 @@ class Handler(BaseHTTPRequestHandler):
         if not ok and path.startswith("/api/") and path != "/api/health":
             self._json({"error": {"code": "UNAUTHORIZED", "message": reason}}, HTTPStatus.UNAUTHORIZED)
             return
+        if ok and uid:
+            self.uid = uid
+            self.username = hdrs.get("x-trim-username") or ""
+            u = _db.get_user(uid)
+            if u and u.get("disabled"):
+                self._json({"error": {"code": "FORBIDDEN", "message": "该用户已被禁用"}}, HTTPStatus.FORBIDDEN)
+                return
+            if u is None:
+                _db.upsert_user(uid, self.username)
+            elif self.username and self.username != u.get("username"):
+                _db.upsert_user(uid, self.username)
+        else:
+            self.uid = uid or 0
+            self.username = ""
 
         # API 路由
         if path.startswith("/api/"):
@@ -720,7 +743,8 @@ class Handler(BaseHTTPRequestHandler):
                   "embedding": self._route_settings, "ocr": self._route_settings,
                   "folders": self._route_sources, "sources": self._route_sources,
                   "memories": self._route_memories, "threads": self._route_memories,
-                  "tokens": self._route_tokens, "queue": self._route_queue}.get(r0)
+                  "tokens": self._route_tokens, "queue": self._route_queue,
+                  "users": self._route_users}.get(r0)
             if fn is None:
                 raise ApiError("NOT_FOUND", "资源不存在", 404)
             fn(*ctx)
@@ -745,26 +769,109 @@ class Handler(BaseHTTPRequestHandler):
 
     def _route_collections(self, method, r0, r1, r2, q, body, raw, ctype):
         if not r1 and method == "GET":
-            return self._json({"items": list_collections()})
+            return self._json({"items": list_collections(self.uid)})
         if not r1 and method == "POST":
-            return self._reply(self, create_collection(body))
+            return self._reply(self, create_collection(body, self.uid))
         if r1 and not r2:
             cid = self._int(r1, "collectionId")
             if method == "GET":
+                self._require(cid, "reader")
                 return self._json(get_collection(cid))
             if method == "PATCH":
+                self._require(cid, "admin")
                 return self._json(patch_collection(cid, body))
             if method == "DELETE":
+                self._require(cid, "owner")
                 delete_collection(cid)
                 return self._json({"ok": True})
         if r1 and r2 == "documents" and method == "GET":
+            self._require(self._int(r1, "collectionId"), "reader")
             q["collectionId"] = r1
             return self._json(list_documents(q))
+        if r1 and r2 == "members":
+            return self._members(method, self._int(r1, "collectionId"), body)
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    # ---- v0.4.0 权限 ----
+    _ROLE_RANK = {"": 0, "reader": 1, "editor": 2, "admin": 3, "owner": 4}
+
+    def _require(self, cid: int, need: str):
+        """校验当前用户对知识库的角色 ≥ need，否则 403。cid 为 None/0 时跳过（全库操作）。"""
+        if not cid:
+            return ""
+        role = _db.collection_role(cid, self.uid)
+        if self._ROLE_RANK.get(role, 0) < self._ROLE_RANK[need]:
+            raise ApiError("FORBIDDEN", "无权操作该知识库（需要 %s）" % need, 403, collectionId=cid)
+        return role
+
+    def _doc_collection(self, doc_id: int) -> int:
+        d = _db.get_document(doc_id)
+        if not d:
+            raise ApiError("DOCUMENT_NOT_FOUND", "文档不存在", 404, documentId=doc_id)
+        return int(d["collection_id"])
+
+    def _members(self, method, cid: int, body: dict):
+        c = _db.get_collection(cid)
+        if not c:
+            raise ApiError("COLLECTION_NOT_FOUND", "知识库不存在", 404, collectionId=cid)
+        if method == "GET":
+            self._require(cid, "reader")
+            return self._json({"ownerUid": c["owner_uid"], "items": _db.list_members(cid)})
+        if method == "POST":
+            self._require(cid, "owner")
+            try:
+                uid = int(str(body.get("uid") or ""))
+            except ValueError:
+                raise ApiError("VALIDATION", "uid 必填且为整数", 422) from None
+            role = str(body.get("role") or "reader")
+            try:
+                _db.add_member(cid, uid, role)
+            except ValueError as e:
+                raise ApiError("VALIDATION", str(e), 422) from None
+            _db.upsert_user(uid, str(body.get("username") or ""))
+            return self._json({"ok": True, "collectionId": cid, "uid": uid, "role": role}, HTTPStatus.CREATED)
+        if method == "DELETE":
+            self._require(cid, "owner")
+            try:
+                uid = int(self.path.split("uid=")[1].split("&")[0])
+            except (IndexError, ValueError):
+                raise ApiError("VALIDATION", "uid 必填", 422) from None
+            _db.remove_member(cid, uid)
+            return self._json({"ok": True})
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_users(self, method, r0, r1, r2, q, body, raw, ctype):
+        """/api/users/me：当前用户；/api/users：列表（需 admin）；PATCH：改角色/禁用（需 owner）。"""
+        if r0 == "users" and r1 == "me" and method == "GET":
+            me = _db.get_user(self.uid) or {"uid": self.uid, "username": self.username, "role": "member", "disabled": 0}
+            me["isRoot"] = (self.uid == 0)
+            return self._json(me)
+        if r0 == "users":
+            me = _db.get_user(self.uid) or {"role": "owner" if not self.uid else "member"}
+            if not self.uid or me.get("role") in ("owner", "admin"):
+                if not r1 and method == "GET":
+                    return self._json({"items": _db.list_users()})
+                if r1 and method == "PATCH":
+                    if me.get("role") != "owner":
+                        raise ApiError("FORBIDDEN", "仅 owner 可修改用户角色", 403)
+                    try:
+                        uid = int(r1)
+                    except ValueError:
+                        raise ApiError("VALIDATION", "uid 非法", 422) from None
+                    role = str(body.get("role") or "")
+                    if not role and body.get("disabled") is None:
+                        raise ApiError("VALIDATION", "role 或 disabled 至少一项", 422)
+                    _db.set_user_role(uid, role or (_db.get_user(uid) or {}).get("role", "member"),
+                                      None if body.get("disabled") is None else int(bool(body["disabled"])))
+                    return self._json(_db.get_user(uid) or {})
+            raise ApiError("FORBIDDEN", "需要 admin 权限", 403)
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
     def _route_documents(self, method, r0, r1, r2, q, body, raw, ctype):
         if not r1 and method == "GET":
-            return self._json(list_documents(q))
+            items = list_documents(q)
+            items["items"] = [d for d in items["items"] if self._can_read(d["collection_id"])]
+            return self._json(items)
         if not r1 and method == "POST":
             # multipart 上传 或 JSON base64 上传
             mp = self._read_multipart(raw, ctype)
@@ -774,23 +881,38 @@ class Handler(BaseHTTPRequestHandler):
                         "filename": mp["filename"],
                         "contentType": mp["contentType"],
                         "content": base64.b64encode(mp["data"]).decode("ascii")}
+            self._require(_int_or(body.get("collectionId")), "editor")
             return self._reply(self, upload_document(body))
         if r1 and not r2:
             doc_id = self._int(r1, "documentId")
             if method == "GET":
+                self._require(self._doc_collection(doc_id), "reader")
                 return self._json(get_document(doc_id))
             if method == "DELETE":
+                self._require(self._doc_collection(doc_id), "editor")
                 delete_document(doc_id)
                 return self._json({"ok": True})
         if r1 and r2 == "chunks" and method == "GET":
+            self._require(self._doc_collection(self._int(r1, "documentId")), "reader")
             return self._json(document_chunks(self._int(r1, "documentId"), q))
         if r1 and r2 == "reparse" and method == "POST":
+            self._require(self._doc_collection(self._int(r1, "documentId")), "editor")
             return self._reply(self, reparse_document(self._int(r1, "documentId")))
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
+    def _can_read(self, cid: int) -> bool:
+        return bool(_db.collection_role(int(cid), self.uid))
+
     def _route_search(self, method, r0, r1, r2, q, body, raw, ctype):
         if method == "GET":
-            return self._json(do_search(q))
+            self._require(_int_or(q.get("collectionId")), "reader")
+            out = do_search(q)
+            if self.uid and not q.get("collectionId"):
+                # 全库检索：过滤无权知识库的结果（个人版 uid=0 不过滤）
+                allowed = {c["id"] for c in list_collections(self.uid)}
+                out["items"] = [i for i in out["items"] if i.get("collectionId") in allowed]
+                out["total"] = len(out["items"])
+            return self._json(out)
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
     def _route_settings(self, method, r0, r1, r2, q, body, raw, ctype):
@@ -805,21 +927,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(put_settings(body))
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
+    def _source_collection(self, sid: int) -> int:
+        s = _db.get_source(sid)
+        if not s:
+            raise ApiError("SOURCE_NOT_FOUND", "抓取源不存在", 404, sourceId=sid)
+        return int(s["collection_id"])
+
     def _route_sources(self, method, r0, r1, r2, q, body, raw, ctype):
         if r0 == "folders":
             if method != "GET":
                 raise ApiError("METHOD_NOT_ALLOWED", "方法不允许", 405)
             return self._json(list_authorized())
         if not r1 and method == "GET":
-            return self._json(list_sources(q))
+            out = list_sources(q)
+            out["items"] = [s for s in out["items"] if self._can_read(s["collection_id"])]
+            return self._json(out)
         if not r1 and method == "POST":
+            self._require(_int_or(body.get("collectionId")), "editor")
             return self._reply(self, create_source(body))
         if r1 and not r2 and method == "PATCH":
-            return self._json(patch_source(self._int(r1, "sourceId"), body))
+            sid = self._int(r1, "sourceId")
+            self._require(self._source_collection(sid), "editor")
+            return self._json(patch_source(sid, body))
         if r1 and not r2 and method == "DELETE":
-            return self._json(delete_source(self._int(r1, "sourceId"), q))
+            sid = self._int(r1, "sourceId")
+            self._require(self._source_collection(sid), "editor")
+            return self._json(delete_source(sid, q))
         if r1 and r2 == "scan" and method == "POST":
-            return self._reply(self, scan_source_now(self._int(r1, "sourceId")))
+            sid = self._int(r1, "sourceId")
+            self._require(self._source_collection(sid), "editor")
+            return self._reply(self, scan_source_now(sid))
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
     def _route_memories(self, method, r0, r1, r2, q, body, raw, ctype):

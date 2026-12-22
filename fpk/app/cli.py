@@ -174,6 +174,43 @@ def main(argv: list[str]) -> int:
         print(_fmt(_request("POST", path, body)))
     elif cmd == "token":
         print(_fmt(_request("GET", "/api/tokens")))
+    elif cmd == "me":
+        print(_fmt(_request("GET", "/api/users/me")))
+    elif cmd == "users":
+        print(_fmt(_request("GET", "/api/users")))
+    elif cmd == "user-set":
+        # user-set UID --role R | --disabled 0/1
+        if len(argv) < 2:
+            print("用法: runiu-kb user-set UID --role owner|admin|member [--disabled 0|1]", file=sys.stderr)
+            return 1
+        body = {}
+        if _arg(argv, "--role"):
+            body["role"] = _arg(argv, "--role")
+        if _arg(argv, "--disabled") in ("0", "1"):
+            body["disabled"] = _arg(argv, "--disabled") == "1"
+        if not body:
+            print("至少指定 --role 或 --disabled", file=sys.stderr)
+            return 1
+        print(_fmt(_request("PATCH", "/api/users/%s" % int(argv[1]), body)))
+    elif cmd == "members":
+        cid = _arg(argv, "--collection")
+        if not cid:
+            print("用法: runiu-kb members --collection ID", file=sys.stderr)
+            return 1
+        print(_fmt(_request("GET", "/api/collections/%s/members" % int(cid))))
+    elif cmd == "member-add":
+        cid, uid = _arg(argv, "--collection"), _arg(argv, "--uid")
+        if not cid or not uid:
+            print("用法: runiu-kb member-add --collection ID --uid UID [--role reader|editor|admin]", file=sys.stderr)
+            return 1
+        print(_fmt(_request("POST", "/api/collections/%s/members" % int(cid),
+                           {"uid": int(uid), "role": _arg(argv, "--role", "reader")})))
+    elif cmd == "member-del":
+        cid, uid = _arg(argv, "--collection"), _arg(argv, "--uid")
+        if not cid or not uid:
+            print("用法: runiu-kb member-del --collection ID --uid UID", file=sys.stderr)
+            return 1
+        print(_fmt(_request("DELETE", "/api/collections/%s/members?uid=%s" % (int(cid), int(uid)))))
     else:
         print("未知命令: %s" % cmd, file=sys.stderr)
         print(__doc__, file=sys.stderr)

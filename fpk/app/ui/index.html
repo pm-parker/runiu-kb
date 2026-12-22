@@ -83,8 +83,10 @@ mark{background:rgba(224,162,60,.3);color:var(--text);border-radius:3px;padding:
       <a data-view="sources">📁 <span>抓取源</span></a>
       <a data-view="memory">🧠 <span>记忆·会话</span></a>
       <a data-view="settings">⚙️ <span>设置</span></a>
+      <a data-view="users" id="navUsers" style="display:none">👥 <span>用户</span></a>
     </nav>
     <div class="foot" id="foot">v—</div>
+    <div class="foot" id="whoami" style="margin-top:4px"></div>
   </aside>
   <main class="main" id="main"></main>
 </div>
@@ -332,20 +334,76 @@ views.collections = async () => {
   const r = await api("/collections");
   const items = r.items || [];
   return `
-    <h1>知识库</h1><div class="sub">按主题组织文档，每个知识库独立检索</div>
+    <h1>知识库</h1><div class="sub">按主题组织文档，每个知识库独立检索；私有库仅成员可见</div>
     <div class="row" style="margin-bottom:16px">
       <button onclick="newCollection()">＋ 新建知识库</button>
     </div>
     <div class="list">${items.length ? items.map(c => `
-      <div class="item">
+           <div class="item">
         <div class="grow">
-          <div class="name">${esc(c.name)}</div>
+          <div class="name">${esc(c.name)} ${c.visibility === "private" ? '<span class="badge" style="margin-left:6px">私有</span>' : '<span class="badge" style="margin-left:6px">共享</span>'}${c.member_role && c.member_role !== "owner" ? '<span class="badge processing" style="margin-left:4px">' + esc(c.member_role) + '</span>' : ""}</div>
           <div class="meta">${esc(c.description || "无描述")} · ${c.doc_count} 文档（${c.ready_count} 就绪）· ${fmtTime(c.updated_at)}</div>
         </div>
         <button class="ghost" onclick="go('documents',${c.id})">查看</button>
-        <button class="danger" onclick="delCollection(${c.id},'${esc(c.name)}')">删除</button>
+        ${(c.member_role || "owner") === "owner" ? `<button class="ghost" onclick="openMembers(${c.id},'${esc(c.name)}')">成员</button>` : ""}
+        ${(c.member_role || "owner") === "owner" ? `<button class="danger" onclick="delCollection(${c.id},'${esc(c.name)}')">删除</button>` : ""}
       </div>`).join("") : '<div class="empty">还没有知识库，点上方「新建知识库」开始</div>'}</div>`;
 };
+
+async function openMembers(cid, name) {
+  const [m, users] = await Promise.all([api("/collections/" + cid + "/members"), api("/users").catch(() => ({items: []}))]);
+  const roles = ["reader", "editor", "admin"];
+  showModal("成员 · " + name, `
+    <div class="list" style="margin-bottom:12px">${(m.items||[]).length ? m.items.map(x => `
+      <div class="item" style="padding:8px 0">
+        <div class="grow"><div style="font-size:13px">${esc(x.username || "用户")} <span style="color:var(--muted)">#${x.uid}</span></div></div>
+        <select onchange="setMember(${cid},${x.uid},this.value)" style="margin-right:6px">${roles.map(r => `<option value="${r}" ${r===x.role?"selected":""}>${r}</option>`).join("")}</select>
+        <button class="danger" onclick="delMember(${cid},${x.uid})">移除</button>
+      </div>`).join("") : '<div class="empty">暂无成员（所有登录用户可读写共享库）</div>'}</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:6px">添加成员（输入飞牛用户 uid，或点下方已登录用户）</div>
+    <div class="row"><input id="mUid" placeholder="uid 如 1001" style="width:100px">
+      <select id="mRole"><option value="reader">reader</option><option value="editor">editor</option><option value="admin">admin</option></select>
+      <button onclick="addMember(${cid})">添加</button></div>
+    ${users.items && users.items.length ? `<div style="margin-top:10px;font-size:12px;color:var(--muted)">已登录过的用户：${users.items.map(u => `<a href="#" onclick="document.getElementById('mUid').value=${u.uid};return false" style="margin-right:8px">${esc(u.username||u.uid)}</a>`).join("")}</div>` : ""}
+    <div class="row" style="margin-top:14px"><button class="ghost" onclick="hideModal()">关闭</button></div>`);
+}
+async function addMember(cid) {
+  const uid = Number(document.getElementById("mUid").value); if (!uid) { toast("请输入 uid", true); return; }
+  try { await api("/collections/" + cid + "/members", {method:"POST", body: JSON.stringify({uid, role: document.getElementById("mRole").value})}); toast("已添加"); hideModal(); openMembers(cid, ""); }
+  catch(e) { toast(e.message, true); }
+}
+async function setMember(cid, uid, role) {
+  try { await api("/collections/" + cid + "/members", {method:"POST", body: JSON.stringify({uid, role})}); toast("已更新"); render(); }
+  catch(e) { toast(e.message, true); }
+}
+async function delMember(cid, uid) {
+  try { await api("/collections/" + cid + "/members?uid=" + uid, {method:"DELETE"}); toast("已移除"); hideModal(); openMembers(cid, ""); }
+  catch(e) { toast(e.message, true); }
+}
+
+views.users = async () => {
+  const r = await api("/users");
+  const items = r.items || [];
+  return `
+    <h1>用户</h1><div class="sub">飞牛登录用户自动建档；角色：owner 管一切 / admin 可管用户 / member 普通。禁用后该用户所有请求 403</div>
+    <div class="list">${items.length ? items.map(u => `
+      <div class="item">
+        <div class="grow">
+          <div class="name" style="font-size:13px">${esc(u.username || "（未知）")} <span style="color:var(--muted)">#${u.uid}</span>${u.disabled ? '<span class="badge failed" style="margin-left:6px">已禁用</span>' : ""}</div>
+          <div class="meta">最近活跃 ${u.last_seen_at ? fmtTime(u.last_seen_at) : "—"}</div>
+        </div>
+        <select onchange="setUserRole(${u.uid},this.value)" style="margin-right:6px">${["owner","admin","member"].map(x => `<option value="${x}" ${x===u.role?"selected":""}>${x}</option>`).join("")}</select>
+        <button class="ghost" onclick="setUserDisabled(${u.uid},${u.disabled?0:1})">${u.disabled ? "启用" : "禁用"}</button>
+      </div>`).join("") : '<div class="empty">暂无用户</div>'}</div>`;
+};
+async function setUserRole(uid, role) {
+  try { await api("/users/" + uid, {method:"PATCH", body: JSON.stringify({role})}); toast("已更新"); render(); }
+  catch(e) { toast(e.message, true); }
+}
+async function setUserDisabled(uid, disabled) {
+  try { await api("/users/" + uid, {method:"PATCH", body: JSON.stringify({disabled: !!disabled})}); toast(disabled ? "已禁用" : "已启用"); render(); }
+  catch(e) { toast(e.message, true); }
+}
 
 views.documents = async () => {
   const q = state.collectionId ? "?collectionId=" + state.collectionId : "";
@@ -438,11 +496,12 @@ function newCollection() {
   showModal("新建知识库", `
     <label>名称</label><input id="mName" placeholder="如：产品文档">
     <label>描述（可选）</label><input id="mDesc" placeholder="一句话说明">
+    <label>可见性</label><select id="mVis"><option value="shared">共享 — 所有登录用户可读写</option><option value="private">私有 — 仅自己和邀请的成员</option></select>
     <div class="row" style="margin-top:16px"><button onclick="submitCollection()">创建</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
 }
 async function submitCollection() {
   try {
-    await api("/collections", {method:"POST", body: JSON.stringify({name: document.getElementById("mName").value, description: document.getElementById("mDesc").value})});
+    await api("/collections", {method:"POST", body: JSON.stringify({name: document.getElementById("mName").value, description: document.getElementById("mDesc").value, visibility: document.getElementById("mVis").value})});
     hideModal(); toast("知识库已创建"); go("collections");
   } catch(e) { toast(e.message, true); }
 }
@@ -563,21 +622,20 @@ function showModal(title, html) {
 function hideModal() { const m = document.getElementById("modalBg"); if (m) m.remove(); }
 
 // ---------- 渲染 ----------
-async function render() {
-  document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("on", a.dataset.view === state.view));
-  const main = document.getElementById("main");
-  main.innerHTML = '<div class="empty">加载中…</div>';
+async function loadMe() {
   try {
+    const me = await api("/users/me");
+    state.me = me;
+    const who = document.getElementById("whoami");
     // pi-lens-ignore: no-inner-html-js, no-inner-html
-    main.innerHTML = await views[state.view]();
-    setupUpload();
-  } catch(e) {
-    // pi-lens-ignore: no-inner-html-js, no-inner-html
-    main.innerHTML = '<div class="empty" style="color:var(--err)">' + esc(e.message) + "</div>";
-  }
+    if (who) who.innerHTML = `<div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${me.isRoot ? "🔑 Bearer 超级用户" : esc(me.username || "用户") + " #" + me.uid + " · " + esc(me.role)}</div>`;
+    const nav = document.getElementById("navUsers");
+    if (nav) nav.style.display = (me.isRoot || me.role === "owner" || me.role === "admin") ? "" : "none";
+    if (state.view === "users" && nav && nav.style.display === "none") go("overview");
+  } catch(e) { /* 未认证时静默 */ }
 }
 document.querySelectorAll(".nav a").forEach(a => a.onclick = () => go(a.dataset.view));
-render();
+(async () => { await loadMe(); render(); })();
 </script>
 </body>
 </html>
