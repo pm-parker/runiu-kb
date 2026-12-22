@@ -93,6 +93,53 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- v0.3.0 授权目录抓取源：一个授权目录绑定到一个知识库
+CREATE TABLE IF NOT EXISTS sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  recursive INTEGER NOT NULL DEFAULT 1,
+  interval_sec INTEGER NOT NULL DEFAULT 0,
+  last_scan_at TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  file_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_path ON sources(collection_id, path);
+
+-- v0.3.0 记忆：从对话/问答中沉淀的可复用事实（用户手动或 MCP 写入）
+CREATE TABLE IF NOT EXISTS memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  content TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'fact',
+  collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
+  source TEXT NOT NULL DEFAULT '',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_memories_collection ON memories(collection_id);
+
+-- v0.3.0 对话线程：AI 助手会话（供 MCP/CLI 查询历史；单用户版不鉴权细分）
+CREATE TABLE IF NOT EXISTS threads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL DEFAULT '',
+  collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS thread_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  meta TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_thread_messages_thread ON thread_messages(thread_id);
 """
 
 
@@ -100,24 +147,29 @@ class Database:
     def __init__(self, data_dir: str):
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "runiu-kb.db")
-        self._local = threading.local()
         self._write_lock = threading.RLock()
         try:
             os.makedirs(data_dir, exist_ok=True)
         except OSError as e:
             raise RuntimeError("无法创建数据目录 %s: %r" % (data_dir, e)) from e
+        # 单连接 + RLock：HTTP handler 每请求一个线程，若按线程缓存连接会无限泄 fd（实测 5 分钟 90+ fd），
+        # 且各连接 WAL snapshot 不互通。知识库写入量小，单连接串行完全够用。
+        self._conn_singleton = sqlite3.connect(self.path, timeout=10.0, check_same_thread=False)
+        self._conn_singleton.row_factory = sqlite3.Row
+        self._conn_singleton.execute("PRAGMA journal_mode = WAL")
+        self._conn_singleton.execute("PRAGMA foreign_keys = ON")
+        self._conn_singleton.execute("PRAGMA busy_timeout = 5000")
         self._init_schema()
 
     def _conn(self) -> sqlite3.Connection:
-        conn = getattr(self._local, "conn", None)
-        if conn is None:
-            conn = sqlite3.connect(self.path, timeout=10.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute("PRAGMA busy_timeout = 5000")
-            self._local.conn = conn
-        return conn
+        return self._conn_singleton
+
+    def close(self) -> None:
+        with self._write_lock:
+            try:
+                self._conn_singleton.close()
+            except sqlite3.Error:
+                pass
 
     def _init_schema(self):
         conn = self._conn()
@@ -131,11 +183,26 @@ class Database:
             conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
             conn.commit()
 
+    @staticmethod
+    def _lastrowid(cur) -> int:
+        rid = cur.lastrowid
+        if rid is None:
+            raise RuntimeError("insert: lastrowid is None")
+        return int(rid)
+
     def _migrate(self, conn):
         """增量迁移（已安装库无该列时补列）。幂等。"""
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
         if "note" not in cols:
             conn.execute("ALTER TABLE documents ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        # v0.3.0：文档来源（upload / folder），目录抓取的文档不复制到 uploads/，直接从 source_path 读
+        if "source" not in cols:
+            conn.execute("ALTER TABLE documents ADD COLUMN source TEXT NOT NULL DEFAULT 'upload'")
+        if "source_path" not in cols:
+            conn.execute("ALTER TABLE documents ADD COLUMN source_path TEXT NOT NULL DEFAULT ''")
+        if "source_mtime" not in cols:
+            conn.execute("ALTER TABLE documents ADD COLUMN source_mtime INTEGER NOT NULL DEFAULT 0")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_documents_source_path ON documents(source_path)")
 
     # ---------------- collections ----------------
     def list_collections(self):
@@ -451,8 +518,237 @@ class Database:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
         return {r["key"]: r["value"] for r in rows}
 
-    def close(self):
-        conn = getattr(self._local, "conn", None)
-        if conn is not None:
-            conn.close()
-            self._local.conn = None
+    # ---------------- v0.3.0 sources（授权目录抓取源） ----------------
+    def list_sources(self, collection_id: int | None = None) -> list:
+        conn = self._conn()
+        if collection_id is None:
+            rows = conn.execute("SELECT * FROM sources ORDER BY id").fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM sources WHERE collection_id = ? ORDER BY id", (collection_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_source(self, sid: int):
+        conn = self._conn()
+        r = conn.execute("SELECT * FROM sources WHERE id = ?", (sid,)).fetchone()
+        return dict(r) if r else None
+
+    def create_source(self, collection_id: int, path: str, label: str = "", recursive: int = 1,
+                      interval_sec: int = 0) -> int:
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO sources(collection_id, path, label, recursive, interval_sec) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(collection_id, path) DO UPDATE SET enabled = 1, label = excluded.label",
+                (collection_id, path, label, int(bool(recursive)), int(interval_sec or 0)),
+            )
+            conn.commit()
+            rid = conn.execute("SELECT id FROM sources WHERE collection_id = ? AND path = ?",
+                               (collection_id, path)).fetchone()["id"]
+            return int(rid)
+
+    def update_source(self, sid: int, **fields):
+        allowed = ("label", "enabled", "recursive", "interval_sec")
+        sets, vals = [], []
+        for k in allowed:
+            if k in fields:
+                sets.append("%s = ?" % k)
+                vals.append(int(fields[k]) if k != "label" else str(fields[k]))
+        if not sets:
+            return self.get_source(sid)
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute("UPDATE sources SET %s WHERE id = ?" % ", ".join(sets), vals + [sid])
+            conn.commit()
+        return self.get_source(sid)
+
+    def set_source_scan(self, sid: int, file_count: int, error: str = ""):
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute(
+                "UPDATE sources SET last_scan_at = datetime('now'), last_error = ?, file_count = ? WHERE id = ?",
+                (error or "", int(file_count), sid))
+            conn.commit()
+
+    def delete_source(self, sid: int, keep_docs: bool = True):
+        """删除抓取源。keep_docs=False 时连带删除由它入库的文档（仅 status 非 queued 且 source=folder）。"""
+        conn = self._conn()
+        with self._write_lock:
+            if not keep_docs:
+                src = conn.execute("SELECT path FROM sources WHERE id = ?", (sid,)).fetchone()
+                if src:
+                    prefix = src["path"].rstrip("/") + "/"
+                    rows = conn.execute(
+                        "SELECT id FROM documents WHERE source = 'folder' AND (source_path = ? OR source_path LIKE ?)",
+                        (src["path"], prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", "\\")
+                    ).fetchall() if False else conn.execute(
+                        "SELECT id FROM documents WHERE source = 'folder' AND substr(source_path, 1, length(?)) = ?",
+                        (prefix, prefix)).fetchall()
+                    for r in rows:
+                        conn.execute("DELETE FROM documents WHERE id = ?", (r["id"],))
+            conn.execute("DELETE FROM sources WHERE id = ?", (sid,))
+            conn.commit()
+
+    def find_document_by_source(self, source_path: str):
+        conn = self._conn()
+        r = conn.execute("SELECT * FROM documents WHERE source_path = ? ORDER BY id DESC LIMIT 1",
+                         (source_path,)).fetchone()
+        return dict(r) if r else None
+
+    def create_folder_document(self, collection_id: int, filename: str, content_type: str, size_bytes: int,
+                               sha256: str, source_path: str, mtime: int) -> int:
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO documents(collection_id, filename, content_type, size_bytes, sha256, status, "
+                "source, source_path, source_mtime) VALUES (?, ?, ?, ?, ?, 'queued', 'folder', ?, ?)",
+                (collection_id, filename, content_type, int(size_bytes), sha256, source_path, int(mtime)))
+            conn.commit()
+            return self._lastrowid(cur)
+
+    def set_document_sha(self, doc_id: int, sha256: str, mtime: int, size_bytes: int):
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute(
+                "UPDATE documents SET sha256 = ?, source_mtime = ?, size_bytes = ?, updated_at = datetime('now') WHERE id = ?",
+                (sha256, int(mtime), int(size_bytes), doc_id))
+            conn.commit()
+
+    def folder_documents(self, collection_id: int | None = None) -> list:
+        conn = self._conn()
+        if collection_id is None:
+            rows = conn.execute("SELECT * FROM documents WHERE source = 'folder'").fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM documents WHERE source = 'folder' AND collection_id = ?",
+                                (collection_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------------- v0.3.0 memories ----------------
+    def list_memories(self, collection_id: int | None = None, kind: str | None = None, limit: int = 200) -> list:
+        conn = self._conn()
+        sql, vals = "SELECT * FROM memories WHERE 1=1", []
+        if collection_id is not None:
+            sql += " AND collection_id = ?"
+            vals.append(collection_id)
+        if kind:
+            sql += " AND kind = ?"
+            vals.append(kind)
+        sql += " ORDER BY pinned DESC, updated_at DESC LIMIT ?"
+        vals.append(int(limit))
+        return [dict(r) for r in conn.execute(sql, vals).fetchall()]
+
+    def get_memory(self, mid: int):
+        r = self._conn().execute("SELECT * FROM memories WHERE id = ?", (mid,)).fetchone()
+        return dict(r) if r else None
+
+    def create_memory(self, content: str, kind: str = "fact", collection_id: int | None = None,
+                      source: str = "", pinned: int = 0) -> int:
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO memories(content, kind, collection_id, source, pinned) VALUES (?, ?, ?, ?, ?)",
+                (content, kind, collection_id, source, int(bool(pinned))))
+            conn.commit()
+            return self._lastrowid(cur)
+
+    def update_memory(self, mid: int, content: str | None = None, kind: str | None = None,
+                      pinned: int | None = None):
+        sets, vals = [], []
+        if content is not None:
+            sets.append("content = ?")
+            vals.append(content)
+        if kind is not None:
+            sets.append("kind = ?")
+            vals.append(kind)
+        if pinned is not None:
+            sets.append("pinned = ?")
+            vals.append(int(bool(pinned)))
+        if not sets:
+            return self.get_memory(mid)
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute("UPDATE memories SET %s, updated_at = datetime('now') WHERE id = ?" % ", ".join(sets),
+                         vals + [mid])
+            conn.commit()
+        return self.get_memory(mid)
+
+    def delete_memory(self, mid: int):
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute("DELETE FROM memories WHERE id = ?", (mid,))
+            conn.commit()
+
+    def search_memories(self, query: str, limit: int = 20) -> list:
+        """记忆检索：FTS5 临时匹配（memories 表小，用 LIKE + 关键词评分即可）。"""
+        conn = self._conn()
+        rows = conn.execute("SELECT * FROM memories ORDER BY pinned DESC, updated_at DESC").fetchall()
+        q = (query or "").strip().lower()
+        out = []
+        for r in rows:
+            d = dict(r)
+            c = d["content"].lower()
+            score = (3 if q and q in c else 0) + sum(1 for w in q.split() if w and w in c)
+            if score > 0 or not q:
+                d["score"] = score
+                out.append(d)
+        out.sort(key=lambda x: -x["score"])
+        return out[:limit]
+
+    def count_memories(self) -> int:
+        return int(self._conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+
+    # ---------------- v0.3.0 threads ----------------
+    def list_threads(self, collection_id: int | None = None, limit: int = 50) -> list:
+        conn = self._conn()
+        sql = ("SELECT t.*, (SELECT COUNT(*) FROM thread_messages m WHERE m.thread_id = t.id) AS message_count "
+               "FROM threads t")
+        if collection_id is None:
+            rows = conn.execute(sql + " ORDER BY t.updated_at DESC LIMIT ?", (limit,)).fetchall()
+        else:
+            rows = conn.execute(sql + " WHERE t.collection_id = ? ORDER BY t.updated_at DESC LIMIT ?",
+                                (collection_id, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_thread(self, tid: int):
+        r = self._conn().execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
+        return dict(r) if r else None
+
+    def create_thread(self, title: str = "", collection_id: int | None = None) -> int:
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute("INSERT INTO threads(title, collection_id) VALUES (?, ?)", (title, collection_id))
+            conn.commit()
+            return self._lastrowid(cur)
+
+    def touch_thread(self, tid: int, title: str | None = None):
+        conn = self._conn()
+        with self._write_lock:
+            if title:
+                conn.execute("UPDATE threads SET updated_at = datetime('now'), title = ? WHERE id = ?", (title, tid))
+            else:
+                conn.execute("UPDATE threads SET updated_at = datetime('now') WHERE id = ?", (tid,))
+            conn.commit()
+
+    def delete_thread(self, tid: int):
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute("DELETE FROM threads WHERE id = ?", (tid,))
+            conn.commit()
+
+    def add_message(self, tid: int, role: str, content: str, meta: str = "") -> int:
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO thread_messages(thread_id, role, content, meta) VALUES (?, ?, ?, ?)",
+                (tid, role, content, meta))
+            conn.execute("UPDATE threads SET updated_at = datetime('now') WHERE id = ?", (tid,))
+            conn.commit()
+            return self._lastrowid(cur)
+
+    def list_messages(self, tid: int, limit: int = 200) -> list:
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT * FROM thread_messages WHERE thread_id = ? ORDER BY id ASC LIMIT ?", (tid, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_threads(self) -> int:
+        return int(self._conn().execute("SELECT COUNT(*) FROM threads").fetchone()[0])

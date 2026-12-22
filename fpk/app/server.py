@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+from typing import overload
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn, UnixStreamServer
@@ -25,6 +26,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import auth  # noqa: E402
+import crawler  # noqa: E402
 import embedder  # noqa: E402
 import fnos_api  # noqa: E402
 import ingest  # noqa: E402
@@ -63,6 +65,7 @@ def _pkg_build_time():
 _lock = threading.RLock()
 _db = Database(DATA_DIR)
 _queue = ingest.IngestQueue(_db, DATA_DIR)
+_crawler = crawler.CrawlScheduler(_db, kick=_queue.kick)
 _default_token = ""
 
 
@@ -75,10 +78,12 @@ def _init():
         raise RuntimeError("无法创建数据目录：%r" % e) from e
     _default_token = auth.ensure_default_token(_db)
     _queue.start()
+    _crawler.start()
 
 
 _init()
 atexit.register(_db.close)
+atexit.register(_crawler.stop)
 
 
 # ------------------------------------------------------------------ 业务函数（契约层复用）
@@ -155,11 +160,10 @@ def delete_collection(cid: int):
 
 # ------------------------------------------------------------------ documents
 def list_documents(q: dict):
-    cid = q.get("collectionId")
-    cid = int(cid) if cid else None
+    cid = _q_int(q, "collectionId", None)  # 未传 = 全部知识库（不能是 0）
     return {
         "items": _db.list_documents(collection_id=cid, status=q.get("status"),
-                                    limit=int(q.get("limit", 200)), offset=int(q.get("offset", 0))),
+                                    limit=_q_int(q, "limit", 200), offset=_q_int(q, "offset", 0)),
     }
 
 
@@ -175,7 +179,9 @@ def delete_document(doc_id: int):
     if not d:
         raise ApiError("DOCUMENT_NOT_FOUND", "文档不存在", 404, documentId=doc_id)
     _db.delete_document(doc_id)
-    _remove_upload_file(d)
+    # 目录抓取的文档：只删库记录，不动源文件（源文件归用户所有）
+    if d.get("source") != "folder":
+        _remove_upload_file(d)
 
 
 def _remove_upload_file(d: dict):
@@ -207,7 +213,7 @@ def document_chunks(doc_id: int, q: dict):
     d = _db.get_document(doc_id)
     if not d:
         raise ApiError("DOCUMENT_NOT_FOUND", "文档不存在", 404, documentId=doc_id)
-    return {"items": _db.list_chunks(doc_id, limit=int(q.get("limit", 100)))}
+    return {"items": _db.list_chunks(doc_id, limit=_q_int(q, "limit", 100))}
 
 
 def upload_document(body: dict):
@@ -248,9 +254,8 @@ def upload_document(body: dict):
 # ------------------------------------------------------------------ search
 def do_search(q: dict):
     query = q.get("q") or ""
-    cid = q.get("collectionId")
-    cid = int(cid) if cid else None
-    limit = int(q.get("limit", 20))
+    cid = _q_int(q, "collectionId", None)  # 未传 = 全库检索（不能是 0：collection_id=0 永远无命中）
+    limit = _q_int(q, "limit", 20)
     semantic = q.get("semantic", "1") != "0"
     return searchmod.search(_db, query, collection_id=cid, limit=limit, semantic=semantic)
 
@@ -262,7 +267,7 @@ def get_settings():
         "embedBaseUrl": s.get("embed_base_url", ""),
         "embedModel": s.get("embed_model", ""),
         "embedApiKey": "***" if s.get("embed_api_key") else "",
-        "embedDim": int(s.get("embed_dim", 0) or 0),
+        "embedDim": _q_int(s, "embed_dim", 0),
         "semanticEnabled": embedder.configured(_db.get_setting),
         "ocrBaseUrl": s.get("ocr_base_url", ""),
         "ocrApiKey": "***" if s.get("ocr_api_key") else "",
@@ -301,6 +306,165 @@ def test_ocr():
     return ocr.test_connection(_db.get_setting)
 
 
+# ------------------------------------------------------------------ v0.3.0 sources（授权目录抓取）
+def list_authorized():
+    """飞牛授权给本应用的目录（含展示路径），供 UI 选源。"""
+    roots = crawler.authorized_roots()
+    labels = fnos_api.semantic_paths(roots) if roots else {}
+    out = []
+    for r in roots:
+        out.append({"path": r, "label": crawler.semantic(labels, r), "readable": crawler.readable_dir(r)})
+    fnos_ok = fnos_api.available()
+    return {"available": fnos_ok, "roots": out,
+            "hint": "" if out else "还没有目录授权给儒牛知识库：打开飞牛文件管理 → 右键文件夹 → 授权应用访问 → 儒牛知识库"}
+
+
+def list_sources(q: dict):
+    cid = q.get("collectionId")
+    try:
+        cid = int(cid) if cid else None
+    except ValueError:
+        cid = None
+    return {"items": _db.list_sources(cid)}
+
+
+def create_source(body: dict):
+    try:
+        cid = int(body["collectionId"])
+    except (KeyError, TypeError, ValueError):
+        raise ApiError("VALIDATION", "collectionId 必填", 422) from None
+    if not _db.get_collection(cid):
+        raise ApiError("COLLECTION_NOT_FOUND", "知识库不存在", 404, collectionId=cid)
+    path = str(body.get("path") or "").strip().rstrip("/")
+    if not path:
+        raise ApiError("VALIDATION", "path 必填", 422)
+    roots = crawler.authorized_roots()
+    if not any(crawler.is_under(path, r) for r in roots):
+        raise ApiError("FORBIDDEN_PATH", "目录不在授权范围内，请先在飞牛文件管理授权", 403, path=path)
+    if not path.startswith("/") or ".." in path.split("/"):
+        raise ApiError("VALIDATION", "非法路径", 422)
+    labels = fnos_api.semantic_paths([path])
+    sid = _db.create_source(cid, path, str(body.get("label") or crawler.semantic(labels, path)),
+                             int(bool(body.get("recursive", True))), _q_int(body, "intervalSec", 0))
+    return _db.get_source(sid), 201
+
+
+def patch_source(sid: int, body: dict):
+    if not _db.get_source(sid):
+        raise ApiError("SOURCE_NOT_FOUND", "抓取源不存在", 404, sourceId=sid)
+    fields = {k: v for k, v in body.items() if k in ("label", "enabled", "recursive")}
+    if "intervalSec" in body:
+        fields["interval_sec"] = body["intervalSec"]
+    elif "interval_sec" in body:
+        fields["interval_sec"] = body["interval_sec"]
+    return _db.update_source(sid, **fields)
+
+
+def delete_source(sid: int, q: dict):
+    if not _db.get_source(sid):
+        raise ApiError("SOURCE_NOT_FOUND", "抓取源不存在", 404, sourceId=sid)
+    _db.delete_source(sid, keep_docs=(q.get("keepDocs", "1") != "0"))
+    return {"ok": True}
+
+
+def scan_source_now(sid: int):
+    if not _db.get_source(sid):
+        raise ApiError("SOURCE_NOT_FOUND", "抓取源不存在", 404, sourceId=sid)
+    if _crawler.running:
+        raise ApiError("BUSY", "正在扫描中，请稍后", 409)
+    stat = _crawler.scan(sid)
+    return {"stat": stat, "source": _db.get_source(sid)}, 200
+
+
+# ------------------------------------------------------------------ v0.3.0 memories / threads
+def list_memories(q: dict):
+    try:
+        cid = int(q["collectionId"]) if q.get("collectionId") else None
+    except ValueError:
+        cid = None
+    if q.get("q"):
+        return {"items": _db.search_memories(q["q"])}
+    return {"items": _db.list_memories(cid, q.get("kind") or None)}
+
+
+def create_memory(body: dict):
+    content = str(body.get("content") or "").strip()
+    if not content:
+        raise ApiError("VALIDATION", "content 必填", 422)
+    kind = str(body.get("kind") or "fact")
+    if kind not in ("fact", "preference", "note"):
+        raise ApiError("VALIDATION", "kind 只能是 fact/preference/note", 422)
+    try:
+        cid = int(body["collectionId"]) if body.get("collectionId") else None
+    except (TypeError, ValueError):
+        cid = None
+    mid = _db.create_memory(content, kind, cid, str(body.get("source") or ""), int(bool(body.get("pinned"))))
+    return _db.get_memory(mid), 201
+
+
+def patch_memory(mid: int, body: dict):
+    if not _db.get_memory(mid):
+        raise ApiError("MEMORY_NOT_FOUND", "记忆不存在", 404, memoryId=mid)
+    return _db.update_memory(mid, body.get("content"), body.get("kind"),
+                             None if "pinned" not in body else int(bool(body["pinned"])))
+
+
+def delete_memory(mid: int):
+    if not _db.get_memory(mid):
+        raise ApiError("MEMORY_NOT_FOUND", "记忆不存在", 404, memoryId=mid)
+    _db.delete_memory(mid)
+    return {"ok": True}
+
+
+def list_threads(q: dict):
+    try:
+        cid = int(q["collectionId"]) if q.get("collectionId") else None
+    except ValueError:
+        cid = None
+    return {"items": _db.list_threads(cid)}
+
+
+def create_thread(body: dict):
+    try:
+        cid = int(body["collectionId"]) if body.get("collectionId") else None
+    except (TypeError, ValueError):
+        cid = None
+    tid = _db.create_thread(str(body.get("title") or ""), cid)
+    return _db.get_thread(tid), 201
+
+
+def get_thread(tid: int):
+    t = _db.get_thread(tid)
+    if not t:
+        raise ApiError("THREAD_NOT_FOUND", "会话不存在", 404, threadId=tid)
+    t["messages"] = _db.list_messages(tid)
+    return t
+
+
+def delete_thread(tid: int):
+    if not _db.get_thread(tid):
+        raise ApiError("THREAD_NOT_FOUND", "会话不存在", 404, threadId=tid)
+    _db.delete_thread(tid)
+    return {"ok": True}
+
+
+def add_message(tid: int, body: dict):
+    if not _db.get_thread(tid):
+        raise ApiError("THREAD_NOT_FOUND", "会话不存在", 404, threadId=tid)
+    role = str(body.get("role") or "")
+    if role not in ("user", "assistant", "system", "tool"):
+        raise ApiError("VALIDATION", "role 只能是 user/assistant/system/tool", 422)
+    content = str(body.get("content") or "")
+    if not content:
+        raise ApiError("VALIDATION", "content 必填", 422)
+    meta = body.get("meta")
+    mid = _db.add_message(tid, role, content, json.dumps(meta, ensure_ascii=False) if isinstance(meta, (dict, list)) else str(meta or ""))
+    th = _db.get_thread(tid)
+    if th and not th.get("title") and role == "user":
+        _db.touch_thread(tid, title=content[:40])
+    return {"id": mid, "thread": get_thread(tid)}, 201
+
+
 # ------------------------------------------------------------------ tokens
 def list_tokens():
     return {"items": _db.list_tokens()}
@@ -327,6 +491,10 @@ def overview():
         "queue": _queue.status(),
         "semanticEnabled": embedder.configured(_db.get_setting),
         "ocrEnabled": ocr.configured(_db.get_setting),
+        "sources": len(_db.list_sources()),
+        "memories": _db.count_memories(),
+        "threads": _db.count_threads(),
+        "crawler": _crawler.status(),
         "version": _pkg_version(),
         "buildTime": _pkg_build_time(),
     }
@@ -368,6 +536,23 @@ class ApiError(Exception):
     def __init__(self, code, message, http=400, **fields):
         super().__init__(message)
         self.code, self.message, self.http, self.fields = code, message, http, fields
+
+
+@overload
+def _q_int(d: dict, key: str) -> int: ...
+@overload
+def _q_int(d: dict, key: str, default: int) -> int: ...
+@overload
+def _q_int(d: dict, key: str, default: None) -> int | None: ...
+def _q_int(d: dict, key: str, default: int | None = 0) -> int | None:
+    """从 query/body 取整数；非法值 → 422 而非 500。显式传 default=None 表示「未传 = 不限制」。"""
+    v = d.get(key)
+    if v is None or v == "":
+        return default
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise ApiError("VALIDATION", "%s 必须是整数" % key, 422) from None
 
 
 # ------------------------------------------------------------------ HTTP Handler
@@ -514,6 +699,7 @@ class Handler(BaseHTTPRequestHandler):
         self._serve_static(path)
 
     def _api(self, method, seg, q, uid):
+        """统一入口：读 body → 按资源分发到 _route_<resource>。子路由返回即响应。"""
         r0 = seg[0] if seg else ""
         r1 = seg[1] if len(seg) > 1 else ""
         r2 = seg[2] if len(seg) > 2 else ""
@@ -526,93 +712,160 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
             except (ValueError, UnicodeDecodeError):
                 body = {}
-
+        ctx = (method, r0, r1, r2, q, body, raw_body, ctype)
         try:
-            if r0 == "health" and method == "GET":
-                return self._json(health())
-            if r0 == "overview" and method == "GET":
-                return self._json(overview())
-
-            if r0 == "collections":
-                if not r1 and method == "GET":
-                    return self._json({"items": list_collections()})
-                if not r1 and method == "POST":
-                    out, code = create_collection(body)
-                    return self._json(out, code)
-                if r1 and not r2:
-                    cid = int(r1)
-                    if method == "GET":
-                        return self._json(get_collection(cid))
-                    if method == "PATCH":
-                        return self._json(patch_collection(cid, body))
-                    if method == "DELETE":
-                        delete_collection(cid)
-                        return self._json({"ok": True})
-                if r1 and r2 == "documents" and method == "GET":
-                    q["collectionId"] = r1
-                    return self._json(list_documents(q))
-
-            if r0 == "documents":
-                if not r1 and method == "GET":
-                    return self._json(list_documents(q))
-                if not r1 and method == "POST":
-                    # multipart 上传 或 JSON base64 上传
-                    mp = self._read_multipart(raw_body, ctype)
-                    if mp:
-                        import base64
-                        body = {"collectionId": q.get("collectionId"),
-                                "filename": mp["filename"],
-                                "contentType": mp["contentType"],
-                                "content": base64.b64encode(mp["data"]).decode("ascii")}
-                    out, code = upload_document(body)
-                    return self._json(out, code)
-                if r1 and not r2:
-                    doc_id = int(r1)
-                    if method == "GET":
-                        return self._json(get_document(doc_id))
-                    if method == "DELETE":
-                        delete_document(doc_id)
-                        return self._json({"ok": True})
-                if r1 and r2 == "chunks" and method == "GET":
-                    return self._json(document_chunks(int(r1), q))
-                if r1 and r2 == "reparse" and method == "POST":
-                    out, code = reparse_document(int(r1))
-                    return self._json(out, code)
-
-            if r0 == "search" and method == "GET":
-                return self._json(do_search(q))
-
-            if r0 == "settings":
-                if method == "GET":
-                    return self._json(get_settings())
-                if method == "PUT":
-                    return self._json(put_settings(body))
-
-            if r0 == "embedding" and r1 == "test" and method == "POST":
-                return self._json(test_embedding())
-
-            if r0 == "ocr" and r1 == "test" and method == "POST":
-                return self._json(test_ocr())
-
-            if r0 == "tokens":
-                if not r1 and method == "GET":
-                    return self._json(list_tokens())
-                if not r1 and method == "POST":
-                    out, code = create_token(body)
-                    return self._json(out, code)
-                if r1 and method == "DELETE":
-                    delete_token(int(r1))
-                    return self._json({"ok": True})
-
-            if r0 == "queue" and method == "GET":
-                return self._json(_queue.status())
-
-            self._json({"error": {"code": "NOT_FOUND", "message": "资源不存在"}}, HTTPStatus.NOT_FOUND)
+            fn = {"health": self._route_health, "overview": self._route_health,
+                  "collections": self._route_collections, "documents": self._route_documents,
+                  "search": self._route_search, "settings": self._route_settings,
+                  "embedding": self._route_settings, "ocr": self._route_settings,
+                  "folders": self._route_sources, "sources": self._route_sources,
+                  "memories": self._route_memories, "threads": self._route_memories,
+                  "tokens": self._route_tokens, "queue": self._route_queue}.get(r0)
+            if fn is None:
+                raise ApiError("NOT_FOUND", "资源不存在", 404)
+            fn(*ctx)
         except ApiError as e:
             self._json({"error": {"code": e.code, "message": e.message, "fields": e.fields}}, e.http)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             self._json({"error": {"code": "INTERNAL", "message": repr(e)[:200]}}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    @staticmethod
+    def _reply(handler, out):
+        """业务函数返回 dict → 200；返回 (dict, code) → 指定状态码。"""
+        if isinstance(out, tuple):
+            handler._json(out[0], out[1])
+        else:
+            handler._json(out)
+
+    def _route_health(self, method, r0, r1, r2, q, body, raw, ctype):
+        if method != "GET":
+            raise ApiError("METHOD_NOT_ALLOWED", "方法不允许", 405)
+        return self._json(overview() if r0 == "overview" else health())
+
+    def _route_collections(self, method, r0, r1, r2, q, body, raw, ctype):
+        if not r1 and method == "GET":
+            return self._json({"items": list_collections()})
+        if not r1 and method == "POST":
+            return self._reply(self, create_collection(body))
+        if r1 and not r2:
+            cid = self._int(r1, "collectionId")
+            if method == "GET":
+                return self._json(get_collection(cid))
+            if method == "PATCH":
+                return self._json(patch_collection(cid, body))
+            if method == "DELETE":
+                delete_collection(cid)
+                return self._json({"ok": True})
+        if r1 and r2 == "documents" and method == "GET":
+            q["collectionId"] = r1
+            return self._json(list_documents(q))
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_documents(self, method, r0, r1, r2, q, body, raw, ctype):
+        if not r1 and method == "GET":
+            return self._json(list_documents(q))
+        if not r1 and method == "POST":
+            # multipart 上传 或 JSON base64 上传
+            mp = self._read_multipart(raw, ctype)
+            if mp:
+                import base64
+                body = {"collectionId": q.get("collectionId"),
+                        "filename": mp["filename"],
+                        "contentType": mp["contentType"],
+                        "content": base64.b64encode(mp["data"]).decode("ascii")}
+            return self._reply(self, upload_document(body))
+        if r1 and not r2:
+            doc_id = self._int(r1, "documentId")
+            if method == "GET":
+                return self._json(get_document(doc_id))
+            if method == "DELETE":
+                delete_document(doc_id)
+                return self._json({"ok": True})
+        if r1 and r2 == "chunks" and method == "GET":
+            return self._json(document_chunks(self._int(r1, "documentId"), q))
+        if r1 and r2 == "reparse" and method == "POST":
+            return self._reply(self, reparse_document(self._int(r1, "documentId")))
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_search(self, method, r0, r1, r2, q, body, raw, ctype):
+        if method == "GET":
+            return self._json(do_search(q))
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_settings(self, method, r0, r1, r2, q, body, raw, ctype):
+        if r0 == "embedding" and r1 == "test" and method == "POST":
+            return self._json(test_embedding())
+        if r0 == "ocr" and r1 == "test" and method == "POST":
+            return self._json(test_ocr())
+        if r0 == "settings":
+            if method == "GET":
+                return self._json(get_settings())
+            if method == "PUT":
+                return self._json(put_settings(body))
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_sources(self, method, r0, r1, r2, q, body, raw, ctype):
+        if r0 == "folders":
+            if method != "GET":
+                raise ApiError("METHOD_NOT_ALLOWED", "方法不允许", 405)
+            return self._json(list_authorized())
+        if not r1 and method == "GET":
+            return self._json(list_sources(q))
+        if not r1 and method == "POST":
+            return self._reply(self, create_source(body))
+        if r1 and not r2 and method == "PATCH":
+            return self._json(patch_source(self._int(r1, "sourceId"), body))
+        if r1 and not r2 and method == "DELETE":
+            return self._json(delete_source(self._int(r1, "sourceId"), q))
+        if r1 and r2 == "scan" and method == "POST":
+            return self._reply(self, scan_source_now(self._int(r1, "sourceId")))
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_memories(self, method, r0, r1, r2, q, body, raw, ctype):
+        if r0 == "threads":
+            if not r1 and method == "GET":
+                return self._json(list_threads(q))
+            if not r1 and method == "POST":
+                return self._reply(self, create_thread(body))
+            if r1 and not r2 and method == "GET":
+                return self._json(get_thread(self._int(r1, "threadId")))
+            if r1 and not r2 and method == "DELETE":
+                return self._json(delete_thread(self._int(r1, "threadId")))
+            if r1 and r2 == "messages" and method == "POST":
+                return self._reply(self, add_message(self._int(r1, "threadId"), body))
+            raise ApiError("NOT_FOUND", "资源不存在", 404)
+        if not r1 and method == "GET":
+            return self._json(list_memories(q))
+        if not r1 and method == "POST":
+            return self._reply(self, create_memory(body))
+        if r1 and not r2 and method == "PATCH":
+            return self._json(patch_memory(self._int(r1, "memoryId"), body))
+        if r1 and not r2 and method == "DELETE":
+            return self._json(delete_memory(self._int(r1, "memoryId")))
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_tokens(self, method, r0, r1, r2, q, body, raw, ctype):
+        if not r1 and method == "GET":
+            return self._json(list_tokens())
+        if not r1 and method == "POST":
+            return self._reply(self, create_token(body))
+        if r1 and method == "DELETE":
+            delete_token(self._int(r1, "tokenId"))
+            return self._json({"ok": True})
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_queue(self, method, r0, r1, r2, q, body, raw, ctype):
+        if method == "GET":
+            return self._json(_queue.status())
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    @staticmethod
+    def _int(s, field):
+        try:
+            return int(s)
+        except (TypeError, ValueError):
+            raise ApiError("VALIDATION", "%s 必须是整数" % field, 422) from None
 
     def _serve_static(self, path):
         """UI 静态文件。/ → index.html；带 hash 资源长缓存。"""

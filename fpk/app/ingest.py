@@ -76,16 +76,22 @@ class IngestQueue:
 
     def _process_inner(self, doc: dict, doc_id: int):
         try:
-            # 文件路径：数据目录下 uploads/<sha256前12>_<filename>
-            sha = doc.get("sha256") or ""
-            prefix = sha[:12] if sha else "doc%d" % doc_id
-            path = os.path.join(self.data_dir, "uploads", "%s_%s" % (prefix, doc["filename"]))
-            if not os.path.exists(path):
-                # 兼容旧命名
-                path = os.path.join(self.data_dir, "uploads", doc["filename"])
-            if not os.path.exists(path):
-                self.db.set_document_status(doc_id, "failed", error="上传文件不存在")
-                return
+            # 文件路径：上传的 → uploads/<sha前12>_<filename>；目录抓取的 → 直接读 source_path（不复制）
+            if doc.get("source") == "folder":
+                path = doc.get("source_path") or ""
+                if not path or not os.path.isfile(path):
+                    self.db.set_document_status(doc_id, "failed", error="源文件不存在（可能已被移动/删除，或应用授权已回收）")
+                    return
+            else:
+                sha = doc.get("sha256") or ""
+                prefix = sha[:12] if sha else "doc%d" % doc_id
+                path = os.path.join(self.data_dir, "uploads", "%s_%s" % (prefix, doc["filename"]))
+                if not os.path.exists(path):
+                    # 兼容旧命名
+                    path = os.path.join(self.data_dir, "uploads", doc["filename"])
+                if not os.path.exists(path):
+                    self.db.set_document_status(doc_id, "failed", error="上传文件不存在")
+                    return
             size = os.path.getsize(path)
             if size > MAX_FILE_BYTES:
                 self.db.set_document_status(doc_id, "failed", error="文件超过 64 MiB 上限")

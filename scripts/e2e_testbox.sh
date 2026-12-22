@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 儒牛知识库 v0.2.0 真机 E2E（在测试机上执行）：前端可达 → OCR 配置 → 上传真实扫描版 PDF → OCR 入库 → reparse → MCP/CLI
+# 儒牛知识库 v0.3.0 真机 E2E（在测试机上执行）：前端可达 → OCR 配置 → 上传真实扫描版 PDF → OCR 入库 → reparse → 授权目录抓取源 → memories/threads → MCP/CLI
 set -u
 # 本脚本需 root（socket 0660 runiu-kb、@appdata 库、降权到包用户跑 CLI/MCP）。非 root 时 sudo 重新执行自身，密码经 stdin 传入。
 if [ "$(id -u)" != 0 ]; then
@@ -26,6 +26,9 @@ echo "## 2. 前端可达 + v0.2.0 标记"
 HTML=$($C http://x/); echo "$HTML" | grep -q 'id="ocrBase"' && ok "index.html 含 OCR 设置模块" || ng "index.html 缺 OCR 设置模块"
 echo "$HTML" | grep -q 'reparseDoc' && ok "index.html 含重新解析按钮逻辑" || ng "缺 reparseDoc"
 echo "$HTML" | grep -qE '\.png,\.jpg' && ok "file accept 含图片类型" || ng "file accept 缺图片类型"
+echo "$HTML" | grep -q 'views.sources' && ok "index.html 含抓取源视图" || ng "缺抓取源视图"
+echo "$HTML" | grep -q 'views.memory' && ok "index.html 含记忆/会话视图" || ng "缺记忆/会话视图"
+echo "$HTML" | grep -q 'sendMsg' && ok "index.html 含会话消息逻辑" || ng "缺 sendMsg"
 $C http://x/api/overview -H "$H" </dev/null | j "print('  overview ocrEnabled', d['ocrEnabled'], '| semantic', d['semanticEnabled'], '| queue.processing', d['queue']['processing'])"
 echo "## 3. OCR 配置 + 测试"
 $C -X PUT http://x/api/settings -H "$H" -H "$J" -d '{"ocrBaseUrl":"http://192.168.11.179:8008"}' | j "print('  settings ocrEnabled', d['ocrEnabled'], '| baseUrl', d['ocrBaseUrl'])"
@@ -33,6 +36,8 @@ $C -X POST http://x/api/ocr/test -H "$H" </dev/null | j "print('  ocr/test ok=',
 echo "## 4. 上传真实扫描版 PDF（自造：图片→PDF）"
 # 真实文字扫描件（PIL+NotoSansCJK 渲染，本地 scripts/make_fixtures.py 生成，随 tarball 传入）
 for f in scan.pdf scan.png; do [ -s /tmp/kbfix/$f ] || { ng "缺测试素材 $f"; exit 3; }; done
+# 固定 fixture 每轮注入唯一尾巴（PDF 注释行 / PNG 结尾后追加字节），避免 sha 判重命中上轮已删文档
+TS=$(date +%s); printf '\n%% e2e-%s\n' "$TS" >> /tmp/kbfix/scan.pdf; printf 'e2e-%s' "$TS" >> /tmp/kbfix/scan.png
 echo "  素材 scan.pdf=$(stat -c%s /tmp/kbfix/scan.pdf)B scan.png=$(stat -c%s /tmp/kbfix/scan.png)B"
 echo "## 5. 上传扫描版 PDF → 期望走 OCR 分支"
 R=$($C -X POST "http://x/api/documents?collectionId=1" -H "$H" -F "file=@/tmp/kbfix/scan.pdf" </dev/null); echo "  上传响应: ${R:0:160}"; DID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$DID"
@@ -51,11 +56,82 @@ CODE=$($C -X POST http://x/api/documents/$PID/reparse -H "$H" -o /dev/null -w '%
 sleep 4
 ST=$($C http://x/api/documents/$PID -H "$H" </dev/null | j "print(d['status'])"); chk "reparse 后状态" "$ST" "ready"
 echo "## 8. 搜索命中 OCR 文本"
-$C "http://x/api/search?q=%E6%B5%8B%E8%AF%95&collectionId=1" -H "$H" </dev/null | j "print('  search total', d.get('total'), 'took', d.get('tookMs'), 'ms')"
+$C "http://x/api/search?q=%E6%B5%8B%E8%AF%95&collectionId=1" -H "$H" </dev/null | j "assert d.get('total',0)>=1, d; print('  search total', d.get('total'), 'took', d.get('tookMs'), 'ms')" && ok "搜索命中 OCR 文本（collectionId=1）" || ng "搜索未命中 OCR 文本"
+ST=$($C "http://x/api/search?q=%E6%B5%8B%E8%AF%95" -H "$H" </dev/null | j "print(d.get('total',0))"); [ "${ST:-0}" -ge 1 ] && ok "全库搜索（无 collectionId → 不限制）total=$ST" || ng "全库搜索返回 $ST（collectionId 缺省被当成 0）"
+ST=$($C "http://x/api/documents?limit=5" -H "$H" </dev/null | j "print(len(d.get('items',[])))"); [ "${ST:-0}" -ge 1 ] && ok "全库文档列表（无 collectionId）" || ng "全库文档列表为空"
+ST=$($C "http://x/api/documents?collectionId=99999" -H "$H" </dev/null | j "print(len(d.get('items',[])))"); [ "${ST:-1}" = 0 ] && ok "不存在的 collectionId 返回空列表" || ng "collectionId=99999 返回非空"
 echo "## 9. MCP + CLI"; cd /tmp
 MCP=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/mcp.py 2>&1); echo "$MCP" | grep -q '"kb.search"' && ok "MCP stdio tools/list 含 kb.search" || ng "MCP tools/list 异常: $(echo "$MCP" | grep -v "^  File|^    " | tail -3 | tr "\n" " ")"
 CLI=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py health </dev/null 2>&1); echo "$CLI" | grep -q '"status": "ok"' && ok "CLI health（以 runiu-kb 用户）" || ng "CLI health 异常: $(echo "$CLI" | grep -v "^  File|^    " | tail -3 | tr "\n" " ")"
-CLI2=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py search "儒牛知识库" --limit 3 </dev/null 2>&1); echo "$CLI2" | grep -q '儒牛知识库' && ok "CLI search 命中 OCR 文本" || ng "CLI search 异常: $(echo "$CLI2" | head -3 | tr '\n' ' ')"
-echo "## 10. 清理测试文档"
+CLI2=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py search "测试" --limit 3 </dev/null 2>&1); echo "$CLI2" | j "assert d['total']>0, d; print('  total', d['total'])" >/dev/null 2>&1 && ok "CLI search 命中 OCR 文本（全库）" || ng "CLI search 异常: $(echo "$CLI2" | head -3 | tr '\n' ' ')"
+echo "## 10. 授权目录抓取源闭环"
+# 测试机已对本应用授权 /vol1/1000/kbtest；往里放一个新文件，期望增量扫描自动入库
+SRCROOT=/vol1/1000/perfset; mkdir -p $SRCROOT/e2e$$ 2>/dev/null
+if [ -d "$SRCROOT" ]; then
+  printf '儒牛知识库授权目录抓取闭环验证 %s\n' "$(date +%s)" > $SRCROOT/e2e$$/crawl_$(date +%s).md
+  FL=$(ls $SRCROOT/e2e$$/*.md | head -1); chown 1000:1000 $FL 2>/dev/null; chmod 644 $FL
+  FOLDERS=$($C http://x/api/folders -H "$H" </dev/null)
+  FDESC=$(echo "$FOLDERS" | j "print(d.get('available'), [r['path'] for r in d.get('roots',[])][:6])")
+  echo "  folders: $FDESC"
+  R=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":1,\"path\":\"$SRCROOT\",\"label\":\"e2e-source\",\"intervalSec\":60}" </dev/null); echo "  建源响应: ${R:0:140}"
+  SID=$(echo "$R" | j "print(d.get('id') or d.get('source',{}).get('id',''))"); echo "  source id=$SID"
+  if [ -n "$SID" ]; then
+    ok "创建抓取源（授权目录 $SRCROOT）"
+    R=$($C -X POST http://x/api/sources/$SID/scan -H "$H" </dev/null); echo "  扫描响应: ${R:0:140}"
+    NADD=$(echo "$R" | j "print(d['stat']['added'])" 2>/dev/null); echo "  added=$NADD"
+    [ "${NADD:-0}" -ge 1 ] 2>/dev/null && ok "增量扫描识别新文件（added=$NADD）" || ng "增量扫描未识别新文件: ${R:0:200}"
+    sleep 7
+    RD=$(python3 -c "import sqlite3; c=sqlite3.connect('file:/vol1/@appdata/runiu-kb/runiu-kb.db?mode=ro',uri=True); r=c.execute('select id,status,source_path from documents where source_path like ? order by id desc limit 1', ('%crawl_%',)).fetchone(); print(r[0] if r else '', r[1] if r else '')")
+    RDOC=$(echo $RD | cut -d' ' -f1); RST=$(echo $RD | cut -d' ' -f2); echo "  抓取入库 doc=$RDOC status=$RST"
+    [ "$RST" = ready ] && ok "抓取文档自动解析 ready" || ng "抓取文档状态异常: $RST"
+    ST=$($C "http://x/api/search?q=%E6%8E%88%E6%9D%83%E7%9B%AE%E5%BD%95%E6%8A%93%E5%8F%96&collectionId=1" -H "$H" </dev/null | j "print(d.get('total'))"); chk "搜索命中抓取文档" "$ST" "1"
+    # 二次扫描应全 skipped（sha 判重）
+    R=$($C -X POST http://x/api/sources/$SID/scan -H "$H" </dev/null); echo "$R" | j "assert d['stat']['added']==0, d['stat']; print('  二次扫描 added', d['stat']['added'], 'skipped', d['stat']['skipped'])" && ok "二次扫描 sha 判重（added=0）" || ng "二次扫描重复入库"
+    # 越界路径应被拒
+    R=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d '{"collectionId":1,"path":"/etc"}' </dev/null); echo "$R" | grep -q 'PATH_NOT_AUTHORIZED\|不在授权' && ok "越界路径被拒（/etc）" || ng "越界路径未被拒: ${R:0:100}"
+    $C -X DELETE http://x/api/sources/$SID -H "$H" -o /dev/null; ok "删除抓取源"
+    rm -rf $SRCROOT/e2e$$; $C -X DELETE http://x/api/documents/$RDOC -H "$H" -o /dev/null
+  else
+    ng "创建抓取源失败（需先在飞牛文件管理里授权 $SRCROOT）"
+  fi
+else
+  echo "  跳过：$SRCROOT 不存在（测试机未授权该目录）"
+fi
+echo "## 11. memories / threads CRUD"
+R=$($C -X POST http://x/api/memories -H "$H" -H "$J" -d '{"content":"e2e测试记忆：用户偏好简洁中文","kind":"preference","collectionId":1}' </dev/null); MID=$(echo "$R" | j "print(d.get('id',''))"); echo "  memory id=$MID kind=$(echo "$R" | j "print(d.get('kind'))")"
+[ -n "$MID" ] && ok "创建记忆" || ng "创建记忆失败: ${R:0:120}"
+$C http://x/api/memories -H "$H" </dev/null | j "assert any(m['id']==$MID for m in d['items']), 'miss'; print('  memories total', len(d['items']), '| kind filter', [m['id'] for m in d.get('items',[]) if m['kind']=='preference'][:3])" && ok "记忆列表含新建项" || ng "记忆列表异常"
+$C "http://x/api/memories?kind=preference" -H "$H" </dev/null | j "assert all(m['kind']=='preference' for m in d['items']), 'kind leak'; print('  kind=preference 过滤生效')" && ok "kind 过滤生效" || ng "kind 过滤失效"
+CODE=$($C -X PATCH http://x/api/memories/$MID -H "$H" -H "$J" -d '{"pinned":true}' -o /dev/null -w '%{http_code}' </dev/null); chk "PATCH memory pinned" "$CODE" "200"
+$C http://x/api/memories -H "$H" </dev/null | j "assert any(m['id']==$MID and m['pinned'] for m in d['items']), 'not pinned'; print('  pinned ok')" && ok "置顶生效" || ng "置顶未生效"
+R=$($C -X POST http://x/api/threads -H "$H" -H "$J" -d '{"title":"e2e-thread","collectionId":1}' </dev/null); TID=$(echo "$R" | j "print(d.get('id',''))"); echo "  thread id=$TID"
+[ -n "$TID" ] && ok "创建会话" || ng "创建会话失败: ${R:0:120}"
+for m in 'user|帮我总结这份合同' 'assistant|要点：三份文档，总金额 100 万'; do
+  $C -X POST http://x/api/threads/$TID/messages -H "$H" -H "$J" -d "{\"role\":\"${m%%|*}\",\"content\":\"${m#*|}\"}" -o /dev/null; done
+$C http://x/api/threads/$TID -H "$H" </dev/null | j "assert len(d['messages'])==2, d; assert d['messages'][0]['role']=='user'; print('  thread messages', len(d['messages']), '| title', d['title'])" && ok "会话消息 2 条且顺序正确" || ng "会话消息异常"
+$C http://x/api/threads -H "$H" </dev/null | j "assert any(t['id']==$TID and t['message_count']==2 for t in d['items']), d; print('  threads list message_count=2')" && ok "threads 列表含 message_count" || ng "threads 列表异常"
+$C -X DELETE http://x/api/threads/$TID -H "$H" -o /dev/null; $C http://x/api/threads -H "$H" </dev/null | j "assert not any(t['id']==$TID for t in d['items']); print('  deleted')" && ok "删除会话" || ng "删除会话失败"
+$C -X DELETE http://x/api/memories/$MID -H "$H" -o /dev/null; ok "删除记忆"
+echo "## 12. MCP + CLI（v0.3.0 工具）"; cd /tmp
+MCP=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kb.list_memories","arguments":{}}}' '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kb.list_sources","arguments":{}}}' '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kb.list_threads","arguments":{}}}' | TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/mcp.py 2>&1)
+echo "$MCP" | grep -q '"kb.add_source"' && ok "MCP tools/list 含 kb.add_source" || ng "MCP 缺 kb.add_source"
+echo "$MCP" | grep -q '"kb.add_memory"' && ok "MCP tools/list 含 kb.add_memory" || ng "MCP 缺 kb.add_memory"
+echo "$MCP" | grep -q '"kb.save_thread"' && ok "MCP tools/list 含 kb.save_thread" || ng "MCP 缺 kb.save_thread"
+echo "$MCP" | grep -q '"serverInfo": {"name": "runiu-kb", "version": "0.3.0"}' && ok "MCP serverInfo version 0.3.0" || ng "MCP version 不是 0.3.0"
+echo "$MCP" | grep -q '"id": 3, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_memories 可调用" || ng "MCP kb.list_memories 异常"
+echo "$MCP" | grep -q '"id": 4, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_sources 可调用" || ng "MCP kb.list_sources 异常"
+echo "$MCP" | grep -q '"id": 5, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_threads 可调用" || ng "MCP kb.list_threads 异常"
+A(){ TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py "$@"; }
+CLI3=$(A python3 $APP/cli.py memories </dev/null 2>&1); echo "$CLI3" | grep -q '"items": \[' && ok "CLI memories" || ng "CLI memories 异常: $(echo "$CLI3" | grep -v '^  File|^    ' | tail -2 | tr '\n' ' ')"
+CLI4=$(A python3 $APP/cli.py threads </dev/null 2>&1); echo "$CLI4" | grep -q '"items": \[' && ok "CLI threads" || ng "CLI threads 异常"
+CLI5=$(A python3 $APP/cli.py folders </dev/null 2>&1); echo "$CLI5" | grep -q '"roots": \[' && ok "CLI folders" || ng "CLI folders 异常: $(echo "$CLI5" | head -3 | tr '\n' ' ')"
+CLI6=$(A python3 $APP/cli.py memory-add "e2e CLI 记忆" --kind note </dev/null 2>&1); CMID=$(echo "$CLI6" | j "print(d.get('id',''))" 2>/dev/null); [ -n "$CMID" ] && ok "CLI memory-add → id=$CMID" || ng "CLI memory-add 异常: $(echo "$CLI6" | head -3 | tr '\n' ' ')"
+CLI7=$(A python3 $APP/cli.py thread-save --role user --content "e2e CLI 会话" --title "cli-thread" </dev/null 2>&1); CTID=$(echo "$CLI7" | j "print(d.get('id',''))" 2>/dev/null); [ -n "$CTID" ] && ok "CLI thread-save 新建 → thread=$CTID" || ng "CLI thread-save 异常: $(echo "$CLI7" | head -3 | tr '\n' ' ')"
+[ -n "$CMID" ] && A python3 $APP/cli.py memory-del $CMID >/dev/null 2>&1; [ -n "$CTID" ] && $C -X DELETE http://x/api/threads/$CTID -H "$H" -o /dev/null
+A python3 $APP/cli.py sources </dev/null 2>&1 | grep -q '"items": \[' && ok "CLI sources" || ng "CLI sources 异常"
+PID=$(pgrep -u runiu-kb -f "runiu-kb/server.py" | head -1)
+NFD=$(ls -l /proc/$PID/fd 2>/dev/null | grep -c "runiu-kb.db"); echo "  server pid=$PID db-fd=$NFD（本机跑完 ~50 请求后）"
+[ "${NFD:-99}" -le 4 ] && ok "无 fd 泄漏（db fd ≤ 4，单连接）" || ng "fd 泄漏：db fd=$NFD（应单连接）"
+echo "## 13. 清理测试文档"
 for i in $DID $PID; do $C -X DELETE http://x/api/documents/$i -H "$H" -o /dev/null; done; ok "清理"
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

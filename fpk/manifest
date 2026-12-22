@@ -1,5 +1,5 @@
 appname               = runiu-kb
-version               = "0.2.0"
+version               = "0.3.0"
 display_name          = 儒牛知识库
 desc                  = 个人知识库中台：通吃 PDF、Word 与网页，极速解析、秒级检索。SQLite FTS5 全文检索，可选语义检索；支持 MCP / CLI / Skill 扩展接入；仅在用户授权目录内工作，非 root 权限运行，不开放网络端口
 maintainer            = pm-parker
@@ -12,4 +12,4 @@ disable_authorization_path = false
 desktop_uidir         = ui
 desktop_applaunchname = runiu-kb.main
 ctl_stop              = true
-changelog             = V0.1.0: 首个版本。知识库（空间）管理、文档上传与异步解析（PDF/Word/HTML/MD/TXT）、SQLite FTS5 全文检索、设置页（embedding 端点 + API token 签发）、飞牛桌面入口
+changelog             = V0.3.0: 授权目录抓取闭环（增量扫描+周期调度+越界防护）、memories 记忆与 threads 会话模型、MCP/CLI/Skill 同步扩展。V0.2.0: 远端 OCR（图片直识+扫描版 PDF）+ 文档 reparse。V0.1.0: 首个版本。

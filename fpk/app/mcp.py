@@ -27,7 +27,7 @@ APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.1.0"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.3.0"}
 
 TOOLS = [
     {
@@ -89,7 +89,167 @@ TOOLS = [
             "required": ["collectionId", "filename", "content"],
         },
     },
+    {
+        "name": "kb.reparse",
+        "description": "重新解析文档（改了 OCR/解析器后重跑；文件保留）",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"documentId": {"type": "integer", "description": "文档 ID"}},
+            "required": ["documentId"],
+        },
+    },
+    {
+        "name": "kb.list_sources",
+        "description": "列出授权目录抓取源（飞牛文件夹定时同步）",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "kb.add_source",
+        "description": "新建抓取源：授权目录 + 目标知识库 + 间隔",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "collectionId": {"type": "integer", "description": "目标知识库 ID"},
+                "path": {"type": "string", "description": "已授权目录绝对路径"},
+                "label": {"type": "string", "description": "标签（可选）"},
+                "intervalSec": {"type": "integer", "description": "扫描间隔秒，默认 3600"},
+                "recursive": {"type": "boolean", "description": "递归子目录，默认 true"},
+            },
+            "required": ["collectionId", "path"],
+        },
+    },
+    {
+        "name": "kb.scan_source",
+        "description": "立即扫描一个抓取源（增量，返回 added/skipped/ignored 统计）",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"sourceId": {"type": "integer", "description": "抓取源 ID"}},
+            "required": ["sourceId"],
+        },
+    },
+    {
+        "name": "kb.list_memories",
+        "description": "列出记忆（fact/preference/note，供 AI 长期引用）",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "collectionId": {"type": "integer", "description": "限定知识库（可选）"},
+                "kind": {"type": "string", "description": "fact|preference|note（可选）"},
+                "limit": {"type": "integer", "description": "默认 200"},
+            },
+        },
+    },
+    {
+        "name": "kb.add_memory",
+        "description": "保存一条记忆",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "记忆内容"},
+                "kind": {"type": "string", "description": "fact|preference|note，默认 fact"},
+                "collectionId": {"type": "integer", "description": "归属知识库（可选）"},
+            },
+            "required": ["content"],
+        },
+    },
+    {
+        "name": "kb.delete_memory",
+        "description": "删除记忆",
+        "inputSchema": {
+            "type": "object", "properties": {"memoryId": {"type": "integer"}},
+            "required": ["memoryId"],
+        },
+    },
+    {
+        "name": "kb.list_threads",
+        "description": "列出会话线程（多轮对话保存）",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "kb.save_thread",
+        "description": "保存/追加一轮对话到线程（无 threadId 则新建；role: user|assistant|system）",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "threadId": {"type": "integer", "description": "线程 ID（可选，空则新建）"},
+                "title": {"type": "string", "description": "新线程标题（可选）"},
+                "collectionId": {"type": "integer", "description": "归属知识库（可选）"},
+                "role": {"type": "string", "description": "user|assistant|system"},
+                "content": {"type": "string", "description": "消息内容"},
+            },
+            "required": ["role", "content"],
+        },
+    },
 ]
+
+
+def _cid(args: dict, key: str = "collectionId"):
+    v = args.get(key)
+    return int(v) if v not in (None, "") else None
+
+
+def _tool_sources(db: Database, name: str, args: dict):
+    if name == "kb.list_sources":
+        return {"items": db.list_sources()}
+    if name == "kb.add_source":
+        cid = int(args["collectionId"])
+        if not db.get_collection(cid):
+            return {"error": "知识库不存在", "collectionId": cid}
+        path = str(args["path"]).strip().rstrip("/")
+        try:
+            from crawler import authorized_roots, is_under, readable_dir
+            roots = authorized_roots()
+            if not any(is_under(path, r) for r in roots):
+                return {"error": "目录不在授权范围内", "path": path, "authorizedRoots": roots}
+            if not readable_dir(path):
+                return {"error": "目录不存在或无读权限", "path": path}
+        except ImportError:
+            pass
+        sid = db.create_source(cid, path, str(args.get("label") or ""),
+                               int(args.get("intervalSec") or 3600), int(bool(args.get("recursive", True))))
+        return db.get_source(sid)
+    # kb.scan_source
+    sid = int(args["sourceId"])
+    src = db.get_source(sid)
+    if not src:
+        return {"error": "抓取源不存在", "sourceId": sid}
+    import crawler
+    return {"stat": crawler.scan_source(db, src)}
+
+
+def _tool_memories(db: Database, name: str, args: dict):
+    if name == "kb.list_memories":
+        return {"items": db.list_memories(collection_id=_cid(args), kind=args.get("kind"),
+                                          limit=int(args.get("limit", 200)))}
+    if name == "kb.add_memory":
+        cid = _cid(args)
+        if cid is not None and not db.get_collection(cid):
+            return {"error": "知识库不存在", "collectionId": cid}
+        mid = db.create_memory(args["content"], kind=str(args.get("kind") or "fact"), collection_id=cid)
+        return db.get_memory(mid)
+    mid = int(args["memoryId"])
+    if not db.get_memory(mid):
+        return {"error": "记忆不存在", "memoryId": mid}
+    db.delete_memory(mid)
+    return {"deleted": True, "memoryId": mid}
+
+
+def _tool_threads(db: Database, name: str, args: dict):
+    if name == "kb.list_threads":
+        return {"items": db.list_threads()}
+    tid = _cid(args, "threadId")
+    if tid is None:
+        cid = _cid(args)
+        if cid is not None and not db.get_collection(cid):
+            return {"error": "知识库不存在", "collectionId": cid}
+        tid = db.create_thread(str(args.get("title") or ""), collection_id=cid)
+    elif not db.get_thread(tid):
+        return {"error": "线程不存在", "threadId": tid}
+    role = str(args.get("role") or "user")
+    if role not in ("user", "assistant", "system"):
+        return {"error": "role 必须是 user|assistant|system", "role": role}
+    mid = db.add_message(tid, role, args["content"])
+    return {"threadId": tid, "messageId": mid, "thread": db.get_thread(tid)}
 
 
 def _ensure_token(db: Database) -> str:
@@ -157,6 +317,21 @@ def _handle_tool(db: Database, name: str, args: dict):
             f.write(data)
         db.set_document_status(doc_id, "queued")
         return db.get_document(doc_id)
+    if name == "kb.reparse":
+        doc_id = int(args["documentId"])
+        if not db.get_document(doc_id):
+            return {"error": "文档不存在", "documentId": doc_id}
+        db.set_document_status(doc_id, "queued", error="")
+        conn = db._conn()
+        conn.execute("UPDATE documents SET note = ? WHERE id = ?", ("重新解析", doc_id))
+        conn.commit()
+        return {"documentId": doc_id, "status": "queued"}
+    if name.startswith("kb.") and name.endswith("_source") or name == "kb.list_sources":
+        return _tool_sources(db, name, args)
+    if "memory" in name or "memories" in name:
+        return _tool_memories(db, name, args)
+    if "thread" in name:
+        return _tool_threads(db, name, args)
     return {"error": "未知工具", "tool": name}
 
 

@@ -9,6 +9,10 @@
 - **kb.list_documents**：列出文档
 - **kb.get_document**：文档详情 + 分块预览
 - **kb.add_document**：上传文档
+- **kb.reparse**：重新解析文档（OCR/解析器变更后重跑，文件保留）
+- **kb.list_sources / kb.add_source / kb.scan_source**：授权目录抓取源（飞牛文件夹定时增量同步）
+- **kb.list_memories / kb.add_memory / kb.delete_memory**：记忆（fact/preference/note，供 AI 长期引用）
+- **kb.list_threads / kb.save_thread**：会话线程（保存多轮对话）
 - **kb.health**：服务健康 + 统计
 
 ## 接入方式
@@ -39,6 +43,24 @@ python3 /vol1/@appcenter/runiu-kb/cli.py search "检索词" --limit 10
 
 # 上传文档
 python3 /vol1/@appcenter/runiu-kb/cli.py add /path/to/file.pdf --collection 1
+
+# 重新解析（改了 OCR 配置后）
+python3 /vol1/@appcenter/runiu-kb/cli.py reparse 12
+
+# 授权目录抓取源
+python3 /vol1/@appcenter/runiu-kb/cli.py folders                      # 查看已授权目录
+python3 /vol1/@appcenter/runiu-kb/cli.py source-add --path /vol1/1000/文档 --collection 1 --label 产品资料
+python3 /vol1/@appcenter/runiu-kb/cli.py sources                      # 列表
+python3 /vol1/@appcenter/runiu-kb/cli.py source-scan 1               # 立即增量扫描
+
+# 记忆（AI 长期引用）
+python3 /vol1/@appcenter/runiu-kb/cli.py memory-add "用户偏好简洁中文回复" --kind preference
+python3 /vol1/@appcenter/runiu-kb/cli.py memories --kind preference
+
+# 会话线程
+python3 /vol1/@appcenter/runiu-kb/cli.py thread-save --role user --content "帮我总结这份合同" --title 合同咨询
+python3 /vol1/@appcenter/runiu-kb/cli.py thread-save --role assistant --content "要点：…" --thread 1
+python3 /vol1/@appcenter/runiu-kb/cli.py threads
 ```
 
 ### 3. HTTP API（远端接入）
@@ -57,6 +79,14 @@ Token 签发：设置页或 `POST /api/tokens`。
 
 - **飞牛网关**：`X-Trim-Userid` 头（同组身份自动放行）
 - **Bearer token**：设置页签发，供 CLI / MCP / 远端接入
+
+## 授权目录抓取（v0.3.0）
+
+飞牛「文件管理」里对应用授权的文件夹，可建为抓取源定时增量扫描：
+- 只读原文件（复制入库解析，不改原文件）；
+- sha256 判重，授权回收后目录自动标错并暂停；
+- 后台调度器每 60s 检查到期源（每源 `interval_sec`，默认 1 小时）；
+- 越界防护：源路径必须在 `authorized_roots()` 内（`crawler.is_under`）。
 
 ## 数据目录
 

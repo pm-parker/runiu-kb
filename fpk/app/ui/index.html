@@ -80,6 +80,8 @@ mark{background:rgba(224,162,60,.3);color:var(--text);border-radius:3px;padding:
       <a data-view="collections">📚 <span>知识库</span></a>
       <a data-view="documents">📄 <span>文档</span></a>
       <a data-view="search">🔍 <span>检索</span></a>
+      <a data-view="sources">📁 <span>抓取源</span></a>
+      <a data-view="memory">🧠 <span>记忆·会话</span></a>
       <a data-view="settings">⚙️ <span>设置</span></a>
     </nav>
     <div class="foot" id="foot">v—</div>
@@ -119,6 +121,190 @@ function fmtTime(s) { if (!s) return "—"; try { return new Date(s.replace(" ",
 
 // ---------- 视图 ----------
 const views = {};
+
+views.sources = async () => {
+  const [cols, r, fr] = await Promise.all([api("/collections"), api("/sources"), api("/folders")]);
+  const items = r.items || [], folders = fr.roots || [];
+  return `
+    <h1>抓取源</h1><div class="sub">授权目录增量扫描：飞牛文件管理里授权过的文件夹，定时同步新文件入库，不改原文件</div>
+    <div class="row" style="margin-bottom:16px">
+      <button onclick="newSource()">＋ 新建抓取源</button>
+      <button class="ghost" onclick="render()">🔄 刷新</button>
+      <span style="font-size:12px;color:var(--muted)">已授权目录 ${folders.length} 个${fr.available ? "" : " · <span style='color:var(--warn)'>飞牛 API 不可用，回退环境变量</span>"}</span>
+    </div>
+    <div class="list">${items.length ? items.map(s => `
+      <div class="item">
+        <div class="grow">
+          <div class="name">${esc(s.label || s.path)}</div>
+          <div class="meta">${esc(s.path)} → ${esc((cols.items.find(c => c.id === s.collection_id)||{}).name || "#"+s.collection_id)} · ${s.file_count} 文件 · 每 ${fmtInterval(s.interval_sec)} · 上次 ${fmtTime(s.last_scan_at)}${s.last_error ? " · <span style='color:var(--err)'>"+esc(s.last_error)+"</span>" : ""}${s.enabled ? "" : " · <span style='color:var(--warn)'>已暂停</span>"}</div>
+        </div>
+        <button class="ghost" onclick="scanSource(${s.id})" ${s.enabled ? "" : "disabled"}>立即扫描</button>
+        <button class="ghost" onclick="toggleSource(${s.id},${s.enabled ? 0 : 1})">${s.enabled ? "暂停" : "启用"}</button>
+        <button class="ghost" onclick="editSource(${s.id})">编辑</button>
+        <button class="danger" onclick="delSource(${s.id},'${esc(s.path)}')">删除</button>
+      </div>`).join("") : '<div class="empty">还没有抓取源。点「新建抓取源」，选一个已授权目录开始</div>'}</div>
+    <div class="list" style="padding:16px;margin-top:16px">
+      <div style="font-size:13px;margin-bottom:8px">📂 当前已授权目录（点击快速创建）</div>
+      ${folders.length ? folders.map(f => `<div class="item"><div class="grow"><div class="name" style="font-weight:500;font-size:13px">${esc(f.label || f.path)}</div><div class="meta">${esc(f.path)}${f.readable ? "" : " · <span style='color:var(--err)'>无读权限</span>"}</div></div><button class="ghost" onclick="newSource('${esc(f.path)}')">＋ 建源</button></div>`).join("") : '<div class="empty">' + esc(fr.hint || "暂无。请在飞牛「文件管理」里对本应用授权文件夹") + '</div>'}
+    </div>`;
+};
+
+function fmtInterval(sec) {
+  sec = Number(sec) || 0;
+  if (sec % 86400 === 0) return (sec/86400) + " 天";
+  if (sec % 3600 === 0) return (sec/3600) + " 小时";
+  if (sec % 60 === 0) return (sec/60) + " 分钟";
+  return sec + " 秒";
+}
+function newSource(path) {
+  api("/collections").then(r => {
+    const cols = r.items || [];
+    showModal("新建抓取源", `
+      <label>目标知识库</label><select id="mCol">${cols.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
+      <label>授权目录</label><input id="mPath" value="${esc(path || "")}" placeholder="/vol1/1000/我的文档" list="folderList">
+      <datalist id="folderList">${(state.folders||[]).map(f => `<option value="${esc(f)}">`).join("")}</datalist>
+      <label>标签（可选）</label><input id="mLabel" placeholder="如：产品资料">
+      <label>扫描间隔</label><select id="mInterval">
+        <option value="300">5 分钟</option><option value="900">15 分钟</option><option value="3600" selected>1 小时</option><option value="21600">6 小时</option><option value="86400">24 小时</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="mRecursive" checked style="width:auto"> 递归子目录</label>
+      <div class="row" style="margin-top:16px"><button onclick="submitSource()">创建</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+  });
+}
+function editSource(id) {
+  api("/sources").then(r => {
+    const s = (r.items || []).find(x => x.id === id);
+    if (!s) { toast("抓取源不存在", true); return; }
+    showModal("编辑抓取源", `
+      <label>标签</label><input id="mLabel" value="${esc(s.label)}">
+      <label>扫描间隔</label><select id="mInterval">
+        ${[300,900,3600,21600,86400].map(v => `<option value="${v}" ${v===s.interval_sec?"selected":""}>${fmtInterval(v)}</option>`).join("")}
+      </select>
+      <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="mRecursive" ${s.recursive?"checked":""} style="width:auto"> 递归子目录</label>
+      <div class="row" style="margin-top:16px"><button onclick="submitEditSource(${s.id})">保存</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+  });
+}
+async function submitSource() {
+  try {
+    await api("/sources", {method:"POST", body: JSON.stringify({
+      collectionId: Number(document.getElementById("mCol").value), path: document.getElementById("mPath").value.trim(),
+      label: document.getElementById("mLabel").value, intervalSec: Number(document.getElementById("mInterval").value),
+      recursive: document.getElementById("mRecursive").checked ? 1 : 0})});
+    hideModal(); toast("抓取源已创建"); render();
+  } catch(e) { toast(e.message, true); }
+}
+async function submitEditSource(id) {
+  try {
+    await api("/sources/" + id, {method:"PATCH", body: JSON.stringify({
+      label: document.getElementById("mLabel").value, intervalSec: Number(document.getElementById("mInterval").value),
+      recursive: document.getElementById("mRecursive").checked ? 1 : 0})});
+    hideModal(); toast("已保存"); render();
+  } catch(e) { toast(e.message, true); }
+}
+async function scanSource(id) {
+  toast("扫描中…");
+  try { const r = await api("/sources/" + id + "/scan", {method:"POST"}); toast("扫描完成：" + r.stat.added + " 新增 / " + r.stat.skipped + " 已存在 / " + r.stat.ignored + " 忽略"); render(); }
+  catch(e) { toast(e.message, true); }
+}
+async function toggleSource(id, enabled) {
+  try { await api("/sources/" + id, {method:"PATCH", body: JSON.stringify({enabled})}); render(); }
+  catch(e) { toast(e.message, true); }
+}
+async function delSource(id, path) {
+  if (!confirm("删除抓取源「" + path + "」？已入库文档保留（可到文档页删除）。")) return;
+  try { await api("/sources/" + id, {method:"DELETE"}); toast("已删除"); render(); } catch(e) { toast(e.message, true); }
+}
+
+views.memory = async () => {
+  const [cols, m, t] = await Promise.all([api("/collections"), api("/memories"), api("/threads")]);
+  const mems = m.items || [], threads = t.items || [];
+  state.threads = threads;
+  return `
+    <h1>记忆 · 会话</h1><div class="sub">记忆供 AI 助手长期引用（fact / preference / note）；会话线程供 CLI / MCP 客户端保存多轮对话</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+      <div class="list" style="padding:16px">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px"><b style="font-size:14px">🧠 记忆 <span style="color:var(--muted);font-weight:400">${mems.length}</span></b><button onclick="newMemory()">＋ 记</button></button></div>
+        ${mems.length ? mems.map(x => `
+          <div class="item" style="padding:10px 0">
+            <div class="grow">
+              <div style="font-size:13px">${x.pinned ? "📌 " : ""}${esc(x.content)}</div>
+              <div class="meta">${x.kind} · ${esc((cols.items.find(c => c.id === x.collection_id)||{}).name || "全局")} · ${fmtTime(x.updated_at)}${x.source ? " · 来自 " + esc(x.source) : ""}</div>
+            </div>
+            <button class="ghost" onclick="pinMemory(${x.id},${x.pinned?0:1})">${x.pinned?"取消置顶":"置顶"}</button>
+            <button class="danger" onclick="delMemory(${x.id})">删除</button>
+          </div>`).join("") : '<div class="empty">暂无记忆</div>'}
+      </div>
+      <div class="list" style="padding:16px">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px"><b style="font-size:14px">💬 会话 <span style="color:var(--muted);font-weight:400">${threads.length}</span></b><button onclick="newThread()">＋ 新会话</button></div>
+      ${threads.length ? threads.map(x => `
+        <div class="item" style="padding:10px 0">
+          <div class="grow">
+            <div class="name" style="font-size:13px">${esc(x.title || "（未命名）")}</div>
+            <div class="meta">${x.message_count} 条消息 · ${fmtTime(x.updated_at)}</div>
+          </div>
+          <button class="ghost" onclick="openThread(${x.id})">打开</button>
+          <button class="danger" onclick="delThread(${x.id})">删除</button>
+        </div>`).join("") : '<div class="empty">暂无会话</div>'}
+      </div>
+    </div>`;
+};
+function newMemory() {
+  api("/collections").then(r => {
+    showModal("新增记忆", `
+      <label>内容</label><textarea id="mContent" rows="3" placeholder="如：用户偏好简洁中文回复"></textarea>
+      <label>类型</label><select id="mKind"><option value="fact">事实 fact</option><option value="preference">偏好 preference</option><option value="note">笔记 note</option></select>
+      <label>归属知识库（可选）</label><select id="mCol"><option value="">全局</option>${(r.items||[]).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
+      <div class="row" style="margin-top:16px"><button onclick="submitMemory()">保存</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+  });
+}
+async function submitMemory() {
+  try {
+    await api("/memories", {method:"POST", body: JSON.stringify({content: document.getElementById("mContent").value, kind: document.getElementById("mKind").value, collectionId: document.getElementById("mCol").value || null})});
+    hideModal(); toast("已保存"); render();
+  } catch(e) { toast(e.message, true); }
+}
+async function pinMemory(id, pinned) {
+  try { await api("/memories/" + id, {method:"PATCH", body: JSON.stringify({pinned})}); render(); } catch(e) { toast(e.message, true); }
+}
+async function delMemory(id) {
+  if (!confirm("删除这条记忆？")) return;
+  try { await api("/memories/" + id, {method:"DELETE"}); toast("已删除"); render(); } catch(e) { toast(e.message, true); }
+}
+function newThread() {
+  api("/collections").then(r => {
+    showModal("新建会话", `
+      <label>标题（可选）</label><input id="mTitle" placeholder="留空则用首条消息自动命名">
+      <label>归属知识库（可选）</label><select id="mCol"><option value="">不绑定</option>${(r.items||[]).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
+      <div class="row" style="margin-top:16px"><button onclick="submitThread()">创建</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+  });
+}
+async function submitThread() {
+  try {
+    const r = await api("/threads", {method:"POST", body: JSON.stringify({title: document.getElementById("mTitle").value, collectionId: document.getElementById("mCol").value || null})});
+    hideModal(); toast("会话已创建"); openThread(r.id);
+  } catch(e) { toast(e.message, true); }
+}
+async function openThread(id) {
+  try {
+    const t = await api("/threads/" + id);
+    showModal(t.title || "会话 #" + id, `
+      <div id="msgList" style="max-height:50vh;overflow:auto;margin-bottom:8px">${(t.messages||[]).map(m => `
+        <div style="margin-bottom:8px"><span class="badge processing" style="margin-right:6px">${m.role}</span><span style="font-size:13px;white-space:pre-wrap">${esc(m.content)}</span></div>`).join("") || '<div class="empty">暂无消息</div>'}</div>
+      <div class="row"><input id="msgText" placeholder="输入消息，回车发送" style="flex:1" onkeydown="if(event.key==='Enter')sendMsg(${id})"><button onclick="sendMsg(${id})">发送</button></div>`);
+  } catch(e) { toast(e.message, true); }
+}
+async function sendMsg(id) {
+  const inp = document.getElementById("msgText");
+  const v = inp.value.trim(); if (!v) return;
+  try {
+    await api("/threads/" + id + "/messages", {method:"POST", body: JSON.stringify({role: "user", content: v})});
+    openThread(id);
+  } catch(e) { toast(e.message, true); }
+}
+async function delThread(id) {
+  if (!confirm("删除会话及其消息？")) return;
+  try { await api("/threads/" + id, {method:"DELETE"}); toast("已删除"); render(); } catch(e) { toast(e.message, true); }
+}
 
 views.overview = async () => {
   const o = await api("/overview");
