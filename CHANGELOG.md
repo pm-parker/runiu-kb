@@ -1,5 +1,24 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.4.1 — 2026-12-22
+### 修复
+- **前端整页全黑、点菜单无反应**（v0.3.0 / v0.4.0 均受影响）：`async function render()` 在 v0.3.0 写抓取源视图时被误删，所有 `views.*` 都没人调用。已恢复。
+### 新增
+- `scripts/check_ui.py` UI 静态门禁：解析 `<script>` 校验所有 `onclick` 等内联处理函数和导航 `data-view` 都有定义，关键函数（render/go/api/toast/esc/showModal/setupUpload/loadMe）必须存在。接入 `deploy.sh`（打包前）与 `e2e_testbox.sh`（真机 HTML）。
+### 测试
+- e2e_testbox 88/88（新增 UI 静态门禁用例）+ verify_install 15/15；正式机 fnos-heiyu health v0.4.1 / render 1 个 / views 8 个 / 非 root / 零端口 ✓
+
+## v0.4.0 — 2026-12-22
+### 新增
+- **团队多用户与权限**：飞牛网关注入 `X-Trim-Userid` 自动建档（`/api/users/me`）；知识库 `visibility` shared/private + `owner_uid`；`collection_members` 四级角色 reader/editor/admin/owner；列表/检索/上传/删除/reparse 全部按角色校验，全库搜索隔离无权库；用户管理页（owner/admin 可见）与成员管理弹层。
+- API：`GET /api/users`（admin）、`PATCH /api/users/{uid}`（改角色需 owner，禁用需 admin）、`GET/POST/DELETE /api/collections/{id}/members`。
+- MCP：`kb.list_users/list_members/add_member/remove_member/set_user_role`；CLI：`users / members / member-add / member-del / user-set`。
+### 修复
+- HTTP handler 每请求一线程 + `threading.local` 缓存 sqlite 连接 → fd 无限泄漏（5 分钟 90+）；改单连接 + RLock。
+- `_q_int` default 固定 0 导致 `collectionId` 缺省时全库搜索/列表永远空（v0.1.0 起潜在）。
+### 测试
+- e2e_testbox 87/87（新增 §12 多用户 40 用例 + §12c MCP/CLI 权限工具）+ verify_install 15/15
+
 ## v0.2.0 — 2026-12-22
 ### 新增
 - **OCR**：远端 PaddleX 兼容 OCR 服务（`POST {base}/ocr/raw`，404 回退 `/ocr` JSON 协议）。

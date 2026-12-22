@@ -232,6 +232,7 @@ GET  /api/status                    # 运行状态（队列、解析进度）
 | **v0.2.0** | **reparse + OCR（远端 PaddleX 兼容服务，扫描版 PDF 逐页 / 图片直送）+ queue.processing 字段 + 队列 kick 唤醒 + 图片类型上传** | **e2e_testbox 11/11 + verify_install 15/15** |
 | v0.3.0 | 授权目录抓取闭环（crawler.py 增量扫描 + 周期调度 + 越界防护 + sha 判重；飞牛 ACL 授权 + 包用户 POSIX 直读）+ memories/threads 模型 + 全库搜索修复（collectionId 缺省被当成 0） | e2e_testbox 49/49 + verify_install 15/15 |
 | **v0.4.0** | **团队多用户与权限：飞牛网关注入 `X-Trim-Userid` 自动建档、私有/共享知识库、reader/editor/admin/owner 四级角色、全库检索按权限隔离、用户管理页；MCP/CLI 同步 5 个权限工具；单连接 db 修复 fd 泄漏** | **e2e_testbox 87/87 + verify_install 15/15** |
+| **v0.4.1** | **修复 v0.3.0/v0.4.0 前端整页全黑（`async function render()` 被误删，点菜单无反应）；新增 `scripts/check_ui.py` UI 静态门禁（onclick/导航引用的函数必须已定义）并接入 deploy.sh 打包前 + E2E** | **e2e_testbox 88/88 + verify_install 15/15；正式机 fnos-heiyu health/render/非 root/零端口 ✓** |
 
 ### v0.3.0 授权目录机制（测试机全链路实证）
 - **真实机制 = ACL 授权 + 包用户 POSIX 直读**，不是 API 代理读文件。`trim.file.list/read` 均 Not Found；`fnos_api.user_folders(uid)`（`trim.file.getUserAccessibleFolders`，uid=0 报 Appstore Error，需用本机普通用户 uid 1000）+ `shared_folders()` 返回授权根列表。
@@ -244,6 +245,13 @@ GET  /api/status                    # 运行状态（队列、解析进度）
 - **踩坑**：`_q_int` 的 default 之前固定 0，导致 `collectionId` 缺省时变成 `collection_id=0` 永远无命中（v0.1.0 就存在，所有测试都带 `--collection 1` 所以没暴露）；现显式传 `default=None` 表示「不限制」。
 - **踩坑**：HTTP handler 每请求一个线程，`threading.local` 缓存 sqlite 连接会无限泄 fd（实测 5 分钟 90+ fd）→ 改单连接 + RLock（`check_same_thread=False`），知识库写入量小完全够用。
 - v0.4.0 未纳入（推 v0.5.0）：多源抓取（联动搜索）、上传类型扩展（.doc/.pptx/.xlsx/.epub）。
+
+### v0.4.1 前端全黑事故复盘
+- **现象**：用户打开应用「切换菜单没反应，都是黑的」。
+- **根因**：写 `views.sources` 时用 `const views = {};` 作 edit 锚点替换，把锚点后面的整个 `async function render()` 定义（含导航高亮 + `main.innerHTML = await views[state.view]()`）误删。`views.xxx` 全是 async 函数，没有 render 就永远没人调用它们。
+- **为什么漏检**：E2E 和 verify_install 只 grep `views.sources` / `openMembers` 等**字符串存在**，从没在浏览器里执行过 UI；render 缺失不影响任何字符串匹配。
+- **修复 + 防复发**：`scripts/check_ui.py` 解析 `<script>` 收集已定义标识符（function/const/let/var/解构/views.x=/state.x=），对比 `on*="..."` 属性和裸调用，报出未定义的；并要求 `render/go/api/toast/esc/showModal/hideModal/setupUpload/loadMe` 必须存在、导航 `data-view` 必须有对应 `views.x`。已接入 `deploy.sh`（打包前 exit 1）和 `e2e_testbox.sh`（把真机取到的 HTML 喂进去）。对 v0.4.0 原文件验证：准确报出 `关键函数缺失: ['render']`。
+- **残余风险**：check_ui 只能挡「引用未定义」，挡不了运行时异常（如 API 返 null 导致 `.map` 报错）。后续可用 node 跑一遍 `views.*()` 配 mock api 做真实渲染测试。
 
 ### v0.2.0 OCR 架构决策
 - 飞牛本机无 OCR 能力：测试机无 tesseract/pdftotext/pdftoppm；飞牛 `ai_manager` gRPC socket 是 root-only，第三方包无权访问 → **必须走远端 OCR 服务**。
