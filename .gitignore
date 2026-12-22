@@ -12,3 +12,4 @@ fpk/app/ui/config
 dist/
 .pi-lens/
 tests/fixtures/*.tmp
+scripts/fixtures/

@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from database import Database  # noqa: E402
@@ -27,7 +28,7 @@ APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.4.1"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.5.0"}
 
 TOOLS = [
     {
@@ -100,16 +101,18 @@ TOOLS = [
     },
     {
         "name": "kb.add_document",
-        "description": "上传文档（base64 content），入解析队列",
+        "description": "入库文档：传 filename+content（base64，支持 PDF/Word/PPT/Excel/EPUB/图片/文本）或传 url（抓取网页正文入库），均入解析队列",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "collectionId": {"type": "integer", "description": "知识库 ID"},
-                "filename": {"type": "string", "description": "文件名"},
+                "filename": {"type": "string", "description": "文件名（与 content 同传）"},
                 "content": {"type": "string", "description": "文件内容 base64"},
                 "contentType": {"type": "string", "description": "MIME 类型（可选）"},
+                "url": {"type": "string", "description": "网页 URL（与 filename/content 二选一）"},
+                "allowPrivate": {"type": "boolean", "description": "url 模式允许访问内网地址（防 SSRF，谨慎）"},
             },
-            "required": ["collectionId", "filename", "content"],
+            "required": ["collectionId"],
         },
     },
     {
@@ -128,17 +131,34 @@ TOOLS = [
     },
     {
         "name": "kb.add_source",
-        "description": "新建抓取源：授权目录 + 目标知识库 + 间隔",
+        "description": "新建抓取源：kind=folder（已授权目录）需 path；kind=web（网站 BFS 同站抓取）需 url。两者都要目标知识库 collectionId。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "collectionId": {"type": "integer", "description": "目标知识库 ID"},
-                "path": {"type": "string", "description": "已授权目录绝对路径"},
+                "kind": {"type": "string", "enum": ["folder", "web"], "description": "folder（默认）或 web"},
+                "path": {"type": "string", "description": "folder：已授权目录绝对路径"},
+                "url": {"type": "string", "description": "web：起始网址 http(s)://"},
+                "depth": {"type": "integer", "description": "web：抓取深度 0-2，默认 1"},
+                "maxPages": {"type": "integer", "description": "web：单次最大页数 1-100，默认 30"},
+                "allowPrivate": {"type": "boolean", "description": "web：允许访问内网/环回地址（防 SSRF，谨慎）"},
                 "label": {"type": "string", "description": "标签（可选）"},
-                "intervalSec": {"type": "integer", "description": "扫描间隔秒，默认 3600"},
-                "recursive": {"type": "boolean", "description": "递归子目录，默认 true"},
+                "intervalSec": {"type": "integer", "description": "扫描间隔秒，默认 0（仅手动）"},
+                "recursive": {"type": "boolean", "description": "folder：递归子目录，默认 true"},
             },
-            "required": ["collectionId", "path"],
+            "required": ["collectionId"],
+        },
+    },
+    {
+        "name": "kb.fetch_url",
+        "description": "抓取一个网页并提取正文（只预览不入库）。入库请用 kb.add_document 传 url。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "网页地址"},
+                "allowPrivate": {"type": "boolean", "description": "允许内网/环回地址"},
+            },
+            "required": ["url"],
         },
     },
     {
@@ -214,11 +234,25 @@ def _cid(args: dict, key: str = "collectionId"):
 def _tool_sources(db: Database, name: str, args: dict):
     if name == "kb.list_sources":
         return {"items": db.list_sources()}
+    if name == "kb.fetch_url":
+        import webfetch
+        try:
+            page = webfetch.fetch(str(args["url"]).strip(), allow_private=bool(args.get("allowPrivate", False)))
+        except webfetch.WebError as e:
+            return {"error": str(e), "url": args.get("url")}
+        return {"url": page["url"], "title": page["title"], "contentType": page["content_type"],
+                "text": page["text"][:20000], "textLength": len(page["text"]),
+                "links": page["links"][:100], "linkCount": len(page["links"])}
     if name == "kb.add_source":
         cid = int(args["collectionId"])
         if not db.get_collection(cid):
             return {"error": "知识库不存在", "collectionId": cid}
-        path = str(args["path"]).strip().rstrip("/")
+        kind = str(args.get("kind") or "folder").strip().lower()
+        if kind == "web":
+            return _mcp_add_web_source(db, cid, args)
+        path = str(args.get("path") or "").strip().rstrip("/")
+        if not path:
+            return {"error": "folder 类型必须传 path", "collectionId": cid}
         try:
             from crawler import authorized_roots, is_under, readable_dir
             roots = authorized_roots()
@@ -229,15 +263,36 @@ def _tool_sources(db: Database, name: str, args: dict):
         except ImportError:
             pass
         sid = db.create_source(cid, path, str(args.get("label") or ""),
-                               int(args.get("intervalSec") or 3600), int(bool(args.get("recursive", True))))
+                               int(args.get("intervalSec") or 0), int(bool(args.get("recursive", True))))
         return db.get_source(sid)
     # kb.scan_source
     sid = int(args["sourceId"])
     src = db.get_source(sid)
     if not src:
         return {"error": "抓取源不存在", "sourceId": sid}
+    if src.get("kind") == "web":
+        import webfetch
+        return {"stat": webfetch.crawl_source(db, src, data_dir=DATA_DIR), "source": db.get_source(sid)}
     import crawler
-    return {"stat": crawler.scan_source(db, src)}
+    return {"stat": crawler.scan_source(db, src), "source": db.get_source(sid)}
+
+
+def _mcp_add_web_source(db: Database, cid: int, args: dict) -> dict | None:
+    import webfetch
+    url = str(args.get("url") or "").strip()
+    if not url:
+        return {"error": "web 类型必须传 url", "collectionId": cid}
+    try:
+        url = webfetch.safe_url(url, allow_private=bool(args.get("allowPrivate", False)))
+    except webfetch.WebError as e:
+        return {"error": str(e), "url": url}
+    depth = max(0, min(int(args.get("depth") or 1), webfetch.MAX_DEPTH))
+    max_pages = max(1, min(int(args.get("maxPages") or 30), webfetch.MAX_PAGES_PER_CRAWL))
+    label = str(args.get("label") or "").strip() or urllib.parse.urlsplit(url).netloc
+    sid = db.create_source(cid, url, label, 1, int(args.get("intervalSec") or 0), kind="web",
+                           depth=depth, max_pages=max_pages,
+                           allow_private=int(bool(args.get("allowPrivate", False))))
+    return db.get_source(sid)
 
 
 def _tool_memories(db: Database, name: str, args: dict):
@@ -351,6 +406,10 @@ def _handle_tool(db: Database, name: str, args: dict):
         cid = int(args["collectionId"])
         if not db.get_collection(cid):
             return {"error": "知识库不存在", "collectionId": cid}
+        if args.get("url"):
+            return _mcp_add_url_doc(db, cid, args)
+        if not args.get("filename") or not args.get("content"):
+            return {"error": "必须传 filename+content 或 url"}
         data = base64.b64decode(args["content"])
         sha = hashlib_sha256(data)
         # 幂等
@@ -376,7 +435,7 @@ def _handle_tool(db: Database, name: str, args: dict):
         conn.execute("UPDATE documents SET note = ? WHERE id = ?", ("重新解析", doc_id))
         conn.commit()
         return {"documentId": doc_id, "status": "queued"}
-    if name.startswith("kb.") and name.endswith("_source") or name == "kb.list_sources":
+    if name in ("kb.list_sources", "kb.add_source", "kb.scan_source", "kb.fetch_url"):
         return _tool_sources(db, name, args)
     if "memory" in name or "memories" in name:
         return _tool_memories(db, name, args)
@@ -385,6 +444,34 @@ def _handle_tool(db: Database, name: str, args: dict):
     if name in ("kb.list_users", "kb.list_members", "kb.add_member", "kb.remove_member"):
         return _tool_acl(db, name, args)
     return {"error": "未知工具", "tool": name}
+
+
+def _mcp_add_url_doc(db: Database, cid: int, args: dict):
+    """MCP 侧单 URL 入库：先落副本再建行（与 server.add_url_document 同逻辑）。"""
+    import time
+    import webfetch
+    url = str(args["url"]).strip()
+    try:
+        page = webfetch.fetch(url, allow_private=bool(args.get("allowPrivate", False)))
+    except webfetch.WebError as e:
+        return {"error": str(e), "url": url}
+    content = "# %s\n\n来源：%s\n\n%s" % (page["title"] or page["url"], page["url"], page["text"])
+    if len(content.strip()) < 30:
+        return {"error": "页面未提取到正文", "url": page["url"]}
+    sha = hashlib_sha256(content.encode("utf-8"))
+    norm = webfetch.normalize_url(page["url"])
+    for d in db.web_documents(cid):
+        if d.get("source_url") == norm or d.get("source_path") == norm:
+            path = webfetch.store_web_copy(DATA_DIR, norm, content)
+            db.set_document_source_path(d["id"], path)
+            db.set_document_sha(d["id"], sha, int(time.time()), len(content.encode("utf-8")))
+            if d.get("status") != "queued":
+                db.requeue_document(d["id"])
+            return db.get_document(d["id"])
+    path = webfetch.store_web_copy(DATA_DIR, norm, content)
+    did = db.create_web_document(cid, webfetch._doc_name(page["title"], norm),
+                                 len(content.encode("utf-8")), sha, norm, path)
+    return db.get_document(did)
 
 
 def hashlib_sha256(data: bytes) -> str:

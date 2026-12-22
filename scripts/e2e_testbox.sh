@@ -193,6 +193,67 @@ CLIA=$(A python3 $APP/cli.py member-add --collection 1 --uid 1005 --role reader 
 CLID=$(A python3 $APP/cli.py member-del --collection 1 --uid 1005 </dev/null 2>&1); echo "$CLID" | grep -q '"ok": true' && ok "CLI member-del" || ng "CLI member-del 异常"
 CLIR=$(A python3 $APP/cli.py user-set 1005 --role admin </dev/null 2>&1); echo "$CLIR" | grep -q '"role": "admin"' && ok "CLI user-set 预置角色" || ng "CLI user-set 异常: $(echo "$CLIR" | head -3 | tr '\n' ' ')"
 A python3 $APP/cli.py user-set 1005 --role member </dev/null >/dev/null 2>&1; ok "CLI user-set 恢复"
+echo "## 12d. v0.5.0 多源网页抓取 + 上传类型扩展（pptx/xlsx/epub）"
+# 现场起一个靶站 HTTP 服务（127.0.0.1:18998），测 SSRF 拦截 + 预览 + 单 URL 入库 + BFS depth=2 + 幂等
+rm -rf /tmp/kbsite && mkdir -p /tmp/kbsite/sub
+python3 - <<'PY'
+with open("/tmp/kbsite/index.html", "w", encoding="utf-8") as f:
+    f.write("<html><head><title>E2E靶站</title></head><body><nav>顶部导航</nav><article><h1>儒牛网页测试</h1><p>" + "长" * 220 + "</p><p>首页独特词根：星海导航仪</p></article><a href='/sub/p2.html'>第二页</a><a href='https://external.example/x'>外链</a></body></html>")
+with open("/tmp/kbsite/sub/p2.html", "w", encoding="utf-8") as f:
+    f.write("<html><head><title>E2E第二页</title></head><body><main><h1>第二页</h1><p>深度二完整正文内容用于测试同站BFS抓取：银河坐标轴。</p></main></body></html>")
+PY
+(cd /tmp/kbsite && python3 -m http.server 18998 --bind 127.0.0.1 >/dev/null 2>&1 & echo $! > /tmp/kbsite/pid); sleep 0.4
+CODE=$($C -X POST http://x/api/fetch -H "$H" -H "$J" -d '{"url":"http://127.0.0.1:18998/index.html"}' -o /dev/null -w '%{http_code}' </dev/null); chk "SSRF 拦截 127.0.0.1 → 502" "$CODE" "502"
+CODE=$($C -X POST http://x/api/fetch -H "$H" -H "$J" -d '{"url":"file:///etc/passwd"}' -o /dev/null -w '%{http_code}' </dev/null); chk "非法 scheme file:// → 502" "$CODE" "502"
+$C -X POST http://x/api/fetch -H "$H" -H "$J" -d '{"url":"http://127.0.0.1:18998/index.html","allowPrivate":true}' </dev/null | j "assert d['title']=='E2E靶站' and d['linkCount']==1 and '顶部导航' not in d['text'], d; print('  preview ok len=', d['textLength'])" && ok "网页预览（正文提取+去导航+同站链接）" || ng "网页预览异常"
+WCOL=$($C -X POST http://x/api/collections -H "$H" -H "$J" -d '{"name":"e2e-web"}' </dev/null | j "print(d['id'])")
+WDOC=$($C -X POST http://x/api/documents -H "$H" -H "$J" -d "{\"collectionId\":$WCOL,\"url\":\"http://127.0.0.1:18998/index.html\",\"allowPrivate\":true}" </dev/null | j "print(d['id'])")
+[ -n "$WDOC" ] && ok "单 URL 入库 doc=$WDOC" || ng "单 URL 入库失败"
+WDOC2=$($C -X POST http://x/api/documents -H "$H" -H "$J" -d "{\"collectionId\":$WCOL,\"url\":\"http://127.0.0.1:18998/index.html\",\"allowPrivate\":true}" </dev/null | j "print(d['id'])")
+chk "单 URL 幂等返回同一 doc" "$WDOC2" "$WDOC"
+sleep 2
+$C "http://x/api/documents/$WDOC" -H "$H" </dev/null | j "assert d['status']=='ready' and d['chunk_count']>=1 and d['source']=='web', d; print('  web doc ready chunks=', d['chunk_count'])" && ok "单 URL 解析就绪" || ng "单 URL 未就绪"
+$C -G http://x/api/search --data-urlencode "q=星海导航仪" -H "$H" </dev/null | j "assert d['total']>=1, d; print('  search web total=', d['total'])" && ok "搜索命中网页正文" || ng "搜索未命中网页"
+CODE=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$WCOL,\"kind\":\"web\",\"url\":\"http://127.0.0.1:18998/\"}" -o /dev/null -w '%{http_code}' </dev/null); chk "网站源 SSRF 拦截 → 422" "$CODE" "422"
+WSID=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$WCOL,\"kind\":\"web\",\"url\":\"http://127.0.0.1:18998/\",\"allowPrivate\":true,\"depth\":2,\"maxPages\":10,\"label\":\"e2e站\"}" </dev/null | j "print(d['id'])")
+[ -n "$WSID" ] && ok "新建网站抓取源 id=$WSID" || ng "新建网站源失败"
+$C -X POST http://x/api/sources/$WSID/scan -H "$H" </dev/null | j "st=d['stat']; assert st['pages']==2 and st['added']>=1, d; print('  crawl stat=', st)" && ok "网站源 BFS depth=2 扫描" || ng "网站源扫描失败"
+sleep 2
+$C "http://x/api/documents?collectionId=$WCOL" -H "$H" </dev/null | j "urls=[x['source_url'] for x in d['items']]; assert len(d['items'])==2 and len(set(urls))==2, urls; print('  2 unique web docs:', sorted(urls))" && ok "网站源 / 与 /index.html 归一无重复" || ng "网站源 URL 重复或漏抓"
+$C -G http://x/api/search --data-urlencode "q=银河坐标轴" -H "$H" </dev/null | j "assert d['total']>=1, d; print('  depth2 search total=', d['total'])" && ok "搜索命中深度=2子页" || ng "未命中深度=2子页"
+$C -X POST http://x/api/sources/$WSID/scan -H "$H" </dev/null | j "st=d['stat']; assert st['added']==0 and st['skipped']==2, d; print('  rescan stat=', st)" && ok "网站源再扫全跳过" || ng "再扫未幂等"
+# 清理靶站
+kill -9 $(cat /tmp/kbsite/pid 2>/dev/null) 2>/dev/null || true
+$C -X DELETE http://x/api/sources/$WSID -H "$H" -o /dev/null </dev/null
+# 生成最小合法 pptx/xlsx/epub 样本并上传检索
+rm -rf /tmp/kbext && mkdir -p /tmp/kbext
+python3 - <<'PY'
+import zipfile
+with zipfile.ZipFile("/tmp/kbext/e2e.pptx", "w") as z:
+    z.writestr("ppt/slides/slide1.xml", '<p:sld xmlns:p="x" xmlns:a="y"><a:p><a:t>第一页标题</a:t></a:p></p:sld>')
+    z.writestr("ppt/slides/slide2.xml", '<p:sld xmlns:p="x" xmlns:a="y"><a:p><a:t>幻灯词根量子帆船</a:t></a:p></p:sld>')
+with zipfile.ZipFile("/tmp/kbext/e2e.xlsx", "w") as z:
+    z.writestr("xl/sharedStrings.xml", '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>姓名</t></si><si><t>表格词根星际矿工</t></si></sst>')
+    z.writestr("xl/workbook.xml", '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="数据表" sheetId="1"/></sheets></workbook>')
+    z.writestr("xl/worksheets/sheet1.xml", '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row></sheetData></worksheet>')
+with zipfile.ZipFile("/tmp/kbext/e2e.epub", "w") as z:
+    z.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>')
+    z.writestr("OEBPS/content.opf", '<package><manifest><item id="c1" href="ch1.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>')
+    z.writestr("OEBPS/ch1.xhtml", '<html><body><h1>第一章</h1><p>电子书词根琥珀纪元，长度足够用于分块与检索测试。</p></body></html>')
+PY
+for f in e2e.pptx e2e.xlsx e2e.epub; do
+  $C -X POST "http://x/api/documents?collectionId=$WCOL" -H "$H" -F "file=@/tmp/kbext/$f" -o /dev/null </dev/null
+done
+sleep 3
+$C "http://x/api/documents?collectionId=$WCOL" -H "$H" </dev/null | j "ext={x['filename']:x for x in d['items'] if x['filename'].startswith('e2e.')}; assert len(ext)==3 and all(v['status']=='ready' and v['chunk_count']>=1 for v in ext.values()), ext; print('  ext ready:', [(k,v['chunk_count']) for k,v in ext.items()])" && ok "pptx/xlsx/epub 全部解析就绪" || ng "pptx/xlsx/epub 解析失败"
+$C -G http://x/api/search --data-urlencode "q=量子帆船" -H "$H" </dev/null | j "assert d['total']>=1, d" && ok "搜索命中 pptx" || ng "未命中 pptx"
+$C -G http://x/api/search --data-urlencode "q=星际矿工" -H "$H" </dev/null | j "assert d['total']>=1, d" && ok "搜索命中 xlsx" || ng "未命中 xlsx"
+$C -G http://x/api/search --data-urlencode "q=琥珀纪元" -H "$H" </dev/null | j "assert d['total']>=1, d" && ok "搜索命中 epub" || ng "未命中 epub"
+$C -X DELETE http://x/api/collections/$WCOL -H "$H" -o /dev/null </dev/null; ok "清理 v0.5.0 临时库"
+echo "$HTML" | grep -q 'openFetchUrl' && ok "index.html 含抓取网页入口" || ng "缺抓取网页入口"
+echo "$HTML" | grep -q 'toggleSourceKind' && ok "index.html 含网站抓取源切换" || ng "缺网站抓取源切换"
+MCP5=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/mcp.py 2>&1)
+echo "$MCP5" | grep -q '"kb.fetch_url"' && ok "MCP 含 kb.fetch_url" || ng "MCP 缺 kb.fetch_url"
 echo "## 13. 清理测试文档"
 for i in $DID $PID; do $C -X DELETE http://x/api/documents/$i -H "$H" -o /dev/null; done; ok "清理"
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

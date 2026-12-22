@@ -85,6 +85,39 @@ $C -X PATCH http://x/api/users/1002 -H "$H" -H "$J" -d '{"disabled":false}' -o /
 # owner 不能被 403 挡（uid=0 Bearer 是超级）
 $C -X DELETE http://x/api/collections/$PC -H "$H" -w "root delete private → %{http_code}\n"
 $C -X DELETE http://x/api/documents -H "$H" -o /dev/null -w "bad route → %{http_code}\n"
+echo "=== J. v0.5.0 多源抓取（网页 URL）==="
+# 靶站：本机起一个 http 服务（127.0.0.1:18999），页面间相互链接测 BFS；先验证 SSRF 拦截
+mkdir -p $D/site/a; printf '<html><head><title>靶站首页</title></head><body><nav>导航</nav><article><h1>儒牛知识库靶站</h1><p>%s</p><p>这是用于测试网页抓取正文提取的第二段落，包含独特的检索词 靶站独特词根。</p></article><a href="/a/p2.html">第二页</a><a href="https://other.com/x">外站</a></body></html>' "$(head -c 300 /dev/zero | tr '\\0' '长')" > $D/site/index.html
+printf '<html><head><title>靶站第二页</title></head><body><main><h1>第二页</h1><p>这是第二页的完整正文内容，长度足够超过三十字符阈值，用于验证 BFS 深度抓取：深度二独特词。</p></main></body></html>' > $D/site/a/p2.html
+(cd $D/site && python3 -m http.server 18999 --bind 127.0.0.1 >/dev/null 2>&1 & echo $! > $D/http.pid); sleep 0.3
+echo -n "  SSRF 拦截（127.0.0.1 无 allowPrivate）: "; $C -X POST http://x/api/fetch -H "$H" -H "$J" -d '{"url":"http://127.0.0.1:18999/index.html"}' -w " [%{http_code}]" | j "print(d['error']['code'], '|', d['error']['message'][:40])"
+echo -n "  非法 scheme: "; $C -X POST http://x/api/fetch -H "$H" -H "$J" -d '{"url":"file:///etc/passwd"}' -w " [%{http_code}]" | j "print(d['error']['code'])"
+echo -n "  预览（allowPrivate）: "; $C -X POST http://x/api/fetch -H "$H" -H "$J" -d '{"url":"http://127.0.0.1:18999/index.html","allowPrivate":true}' | j "print(d['title'], '| text', d['textLength'], '| links', d['linkCount'], '| nav 已去:', '导航' not in d['text'])"
+WEB=$($C -X POST http://x/api/collections -H "$H" -H "$J" -d '{"name":"网页库"}' | j "print(d['id'])"); echo "  网页库 id=$WEB"
+echo -n "  单 URL 入库: "; $C -X POST http://x/api/documents -H "$H" -H "$J" -d "{\"collectionId\":$WEB,\"url\":\"http://127.0.0.1:18999/index.html\",\"allowPrivate\":true}" -w " [%{http_code}]" | j "print('doc', d['id'], d['status'], d['filename'])"
+sleep 2
+echo -n "  解析完成: "; $C "http://x/api/documents?collectionId=$WEB" -H "$H" | j "assert len(d['items'])==1 and d['items'][0]['status']=='ready', d; print('ready chunks', d['items'][0]['chunk_count'], 'source', d['items'][0]['source'], 'path', d['items'][0]['source_path'][-12:])"
+echo -n "  幂等（同 URL 再入）: "; $C -X POST http://x/api/documents -H "$H" -H "$J" -d "{\"collectionId\":$WEB,\"url\":\"http://127.0.0.1:18999/index.html\",\"allowPrivate\":true}" -w " [%{http_code}]" | j "print('doc', d['id'], '(应为同一 id)')"
+echo -n "  全库搜索命中网页: "; $C -G http://x/api/search --data-urlencode "q=靶站独特词根" -H "$H" | j "print('total', d['total'], '| doc', d['items'][0]['documentId'] if d['items'] else None)"
+echo "  网站抓取源（BFS depth=2）:"
+echo -n "    建源（无 allowPrivate 的内网 URL 应被拒）: "; $C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$WEB,\"kind\":\"web\",\"url\":\"http://127.0.0.1:18999/\"}" -w " [%{http_code}]" | j "print(d['error']['code'], d['error']['message'][:30])"
+WSID=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$WEB,\"kind\":\"web\",\"url\":\"http://127.0.0.1:18999/\",\"allowPrivate\":true,\"depth\":2,\"maxPages\":10,\"label\":\"靶站\"}" | j "print(d['id'])")
+echo "    建源 ok id=$WSID"
+echo -n "    扫描: "; $C -X POST http://x/api/sources/$WSID/scan -H "$H" | j "st=d['stat']; print({k: st[k] for k in ('added','updated','skipped','failed','pages')}, '|', st['error'] or 'no error')"
+sleep 3
+echo -n "    库内网页文档（应恰好 2 页无重复，首页已由单 URL 入库→skipped）: "; $C "http://x/api/documents?collectionId=$WEB" -H "$H" | j "urls=[x['source_url'] for x in d['items']]; assert len(d['items'])==2 and len(set(urls))==2, [(x['id'],x['filename'],x['source_url']) for x in d['items']]; print(sorted(urls))"
+echo -n "    搜索深度二页面: "; $C -G http://x/api/search --data-urlencode "q=深度二独特词" -H "$H" | j "assert d['total']>=1, d; print('total', d['total'])"
+echo -n "    再扫（应全 skipped）: "; $C -X POST http://x/api/sources/$WSID/scan -H "$H" | j "st=d['stat']; print({k: st[k] for k in ('added','updated','skipped','pages')})"
+echo -n "    folder kind 校验: "; $C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$WEB,\"kind\":\"bogus\",\"url\":\"x\"}" -w " [%{http_code}]" | j "print(d['error']['code'])"
+echo -n "    PATCH depth/maxPages: "; $C -X PATCH http://x/api/sources/$WSID -H "$H" -H "$J" -d '{"depth":1,"maxPages":5,"label":"靶站2"}' | j "print('depth', d['depth'], 'maxPages', d['max_pages'], 'label', d['label'], 'kind', d['kind'])"
+kill -9 $(cat $D/http.pid) 2>/dev/null
+echo "=== K. v0.5.0 上传类型扩展（pptx/xlsx/epub）==="
+OFF=$($C -X POST http://x/api/collections -H "$H" -H "$J" -d '{"name":"办公文档库"}' | j "print(d['id'])")
+for f in t.pptx t.xlsx t.epub; do $C -X POST "http://x/api/documents?collectionId=$OFF" -H "$H" -F "file=@/tmp/xtx/$f" >/dev/null; done; sleep 3
+$C "http://x/api/documents?collectionId=$OFF" -H "$H" | j "assert all(x['status']=='ready' for x in d['items']) and len(d['items'])==3, [(x['filename'],x['status'],x['error']) for x in d['items']]; print('  三种新类型 ready:', [(x['filename'], x['chunk_count']) for x in d['items']])"
+echo -n "  搜索 xlsx 共享字符串: "; $C -G http://x/api/search --data-urlencode "q=张三" -H "$H" | j "print('total', d['total'])"
+echo -n "  搜索 epub 正文: "; $C -G http://x/api/search --data-urlencode "q=第二章内容" -H "$H" | j "print('total', d['total'])"
+echo -n "  搜索 pptx 幻灯十: "; $C -G http://x/api/search --data-urlencode "q=幻灯十" -H "$H" | j "print('total', d['total'])"
 echo "=== traceback count ==="; grep -ci traceback $D/server.log
 [ "$(grep -ci traceback $D/server.log)" = "0" ] && echo "SMOKE PASS" || echo "SMOKE FAIL"
 kill -- -$(cat $D/pid) 2>/dev/null; kill $(cat $D/pid) 2>/dev/null; sleep 0.3

@@ -7,11 +7,14 @@
   runiu-kb collections                     # 知识库列表
   runiu-kb documents [--collection ID]     # 文档列表
   runiu-kb search QUERY [--limit N]        # 检索
-  runiu-kb add FILE [--collection ID]      # 上传文档
+  runiu-kb add FILE [--collection ID]      # 上传文档（支持 PDF/Word/PPT/Excel/EPUB/图片/文本）
+  runiu-kb fetch URL [--allow-private]     # 预览网页正文提取（不入库）
+  runiu-kb web-add URL [--collection ID] [--allow-private]   # 单网页直接入库
   runiu-kb reparse DOC_ID                  # 重新解析（OCR/解析器变更后）
   runiu-kb folders                        # 已授权目录
   runiu-kb sources                        # 抓取源列表
   runiu-kb source-add --path DIR --collection ID [--label L] [--interval SEC] [--no-recursive]
+  runiu-kb source-add --url URL --collection ID [--depth 0..2] [--max-pages N] [--allow-private] [--label L] [--interval SEC]
   runiu-kb source-scan SRC_ID             # 立即增量扫描
   runiu-kb memories [--kind fact|preference|note] [--collection ID]
   runiu-kb memory-add "内容" [--kind K] [--collection ID]
@@ -120,6 +123,19 @@ def main(argv: list[str]) -> int:
         print(_fmt(_request("POST", "/api/documents", {
             "collectionId": cid, "filename": os.path.basename(path),
             "content": base64.b64encode(data).decode("ascii")})))
+    elif cmd == "fetch":
+        if len(argv) < 2:
+            print("用法: runiu-kb fetch URL [--allow-private]", file=sys.stderr)
+            return 1
+        print(_fmt(_request("POST", "/api/fetch", {
+            "url": argv[1], "allowPrivate": "--allow-private" in argv})))
+    elif cmd == "web-add":
+        if len(argv) < 2:
+            print("用法: runiu-kb web-add URL [--collection ID] [--allow-private]", file=sys.stderr)
+            return 1
+        cid = int(_arg(argv, "--collection", "1"))
+        print(_fmt(_request("POST", "/api/documents", {
+            "collectionId": cid, "url": argv[1], "allowPrivate": "--allow-private" in argv})))
     elif cmd == "reparse":
         if len(argv) < 2:
             print("用法: runiu-kb reparse DOC_ID", file=sys.stderr)
@@ -130,13 +146,24 @@ def main(argv: list[str]) -> int:
     elif cmd == "sources":
         print(_fmt(_request("GET", "/api/sources" + _qs(collectionId=_arg(argv, "--collection")))))
     elif cmd == "source-add":
-        path, cid = _arg(argv, "--path"), _arg(argv, "--collection")
-        if not path or not cid:
-            print("用法: runiu-kb source-add --path DIR --collection ID [--label L] [--interval SEC] [--no-recursive]", file=sys.stderr)
+        path, url, cid = _arg(argv, "--path"), _arg(argv, "--url"), _arg(argv, "--collection")
+        if (not path and not url) or not cid:
+            print("用法: runiu-kb source-add (--path DIR | --url URL) --collection ID [--label L] [--interval SEC]", file=sys.stderr)
             return 1
-        print(_fmt(_request("POST", "/api/sources", {
-            "collectionId": int(cid), "path": path, "label": _arg(argv, "--label"),
-            "intervalSec": int(_arg(argv, "--interval", "3600")), "recursive": 0 if "--no-recursive" in argv else 1})))
+        if url:
+            body = {
+                "collectionId": int(cid), "kind": "web", "url": url, "label": _arg(argv, "--label"),
+                "intervalSec": int(_arg(argv, "--interval", "0")),
+                "depth": int(_arg(argv, "--depth", "1")),
+                "maxPages": int(_arg(argv, "--max-pages", "30")),
+                "allowPrivate": "--allow-private" in argv,
+            }
+        else:
+            body = {
+                "collectionId": int(cid), "kind": "folder", "path": path, "label": _arg(argv, "--label"),
+                "intervalSec": int(_arg(argv, "--interval", "3600")), "recursive": 0 if "--no-recursive" in argv else 1,
+            }
+        print(_fmt(_request("POST", "/api/sources", body)))
     elif cmd == "source-scan":
         if len(argv) < 2:
             print("用法: runiu-kb source-scan SRC_ID", file=sys.stderr)

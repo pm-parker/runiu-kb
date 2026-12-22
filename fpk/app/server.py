@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 from typing import overload
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -32,6 +33,7 @@ import fnos_api  # noqa: E402
 import ingest  # noqa: E402
 import ocr  # noqa: E402
 import search as searchmod  # noqa: E402
+import webfetch  # noqa: E402
 from database import Database  # noqa: E402
 
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
@@ -65,7 +67,7 @@ def _pkg_build_time():
 _lock = threading.RLock()
 _db = Database(DATA_DIR)
 _queue = ingest.IngestQueue(_db, DATA_DIR)
-_crawler = crawler.CrawlScheduler(_db, kick=_queue.kick)
+_crawler = crawler.CrawlScheduler(_db, kick=_queue.kick, data_dir=DATA_DIR)
 _default_token = ""
 
 
@@ -336,6 +338,11 @@ def create_source(body: dict):
         raise ApiError("VALIDATION", "collectionId 必填", 422) from None
     if not _db.get_collection(cid):
         raise ApiError("COLLECTION_NOT_FOUND", "知识库不存在", 404, collectionId=cid)
+    kind = str(body.get("kind") or "folder").strip().lower()
+    if kind == "web":
+        return _create_web_source(cid, body)
+    if kind != "folder":
+        raise ApiError("VALIDATION", "kind 只能是 folder 或 web", 422)
     path = str(body.get("path") or "").strip().rstrip("/")
     if not path:
         raise ApiError("VALIDATION", "path 必填", 422)
@@ -350,10 +357,86 @@ def create_source(body: dict):
     return _db.get_source(sid), 201
 
 
+def _create_web_source(cid: int, body: dict) -> tuple:
+    """网站抓取源：kind='web'，path 存起点 URL（sources.path 复用，加 https:// 前缀区分）。"""
+    url = str(body.get("url") or body.get("path") or "").strip()
+    if not url:
+        raise ApiError("VALIDATION", "url 必填", 422)
+    try:
+        url = webfetch.safe_url(url, allow_private=bool(body.get("allowPrivate", False)))
+    except webfetch.WebError as e:
+        raise ApiError("INVALID_URL", str(e), 422, url=url) from e
+    depth = max(0, min(_q_int(body, "depth", 1), webfetch.MAX_DEPTH))
+    max_pages = max(1, min(_q_int(body, "maxPages", 30), webfetch.MAX_PAGES_PER_CRAWL))
+    label = str(body.get("label") or "").strip() or urllib.parse.urlsplit(url).netloc
+    sid = _db.create_source(cid, url, label, 1, _q_int(body, "intervalSec", 0), kind="web",
+                             depth=depth, max_pages=max_pages,
+                             allow_private=int(bool(body.get("allowPrivate", False))))
+    return _db.get_source(sid), 201
+
+
+def fetch_url(body: dict):
+    """单 URL 抓取预览（不入库）：POST /api/fetch {url} → {url,title,text,links}。"""
+    url = str(body.get("url") or "").strip()
+    if not url:
+        raise ApiError("VALIDATION", "url 必填", 422)
+    try:
+        page = webfetch.fetch(url, allow_private=bool(body.get("allowPrivate", False)))
+    except webfetch.WebError as e:
+        raise ApiError("FETCH_FAILED", str(e), 502, url=url) from e
+    return {"url": page["url"], "title": page["title"], "contentType": page["content_type"],
+            "text": page["text"][:20000], "textLength": len(page["text"]),
+            "links": page["links"][:100], "linkCount": len(page["links"])}, 200
+
+
+def add_url_document(body: dict):
+    """单 URL 直接入库：POST /api/documents {collectionId, url} → 抓正文落 web/<sha24>.md，入解析队列。
+    顺序硬约束：**先落盘副本，再建 documents 行**（source_path 指向已存在文件），否则队列线程可能在
+    文件写入前捞到 queued 文档而报「源文件不存在」（v0.5.0 实测竞态）。"""
+    try:
+        cid = int(body["collectionId"])
+    except (KeyError, TypeError, ValueError):
+        raise ApiError("VALIDATION", "collectionId 必填", 422) from None
+    if not _db.get_collection(cid):
+        raise ApiError("COLLECTION_NOT_FOUND", "知识库不存在", 404, collectionId=cid)
+    url = str(body.get("url") or "").strip()
+    if not url:
+        raise ApiError("VALIDATION", "url 必填", 422)
+    try:
+        page = webfetch.fetch(url, allow_private=bool(body.get("allowPrivate", False)))
+    except webfetch.WebError as e:
+        raise ApiError("FETCH_FAILED", str(e), 502, url=url) from e
+    content = "# %s\n\n来源：%s\n\n%s" % (page["title"] or page["url"], page["url"], page["text"])
+    if len(content.strip()) < 30:
+        raise ApiError("EMPTY_PAGE", "页面未提取到正文", 422, url=page["url"])
+    import hashlib
+    sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    norm = webfetch.normalize_url(page["url"])
+    # 幂等：同库同 URL 已有 → 覆盖副本 + reparse
+    for d in _db.web_documents(cid):
+        if d["source_url"] == norm or d["source_path"] == norm:
+            path = webfetch.store_web_copy(DATA_DIR, norm, content)
+            _db.set_document_source_path(d["id"], path)
+            _db.set_document_sha(d["id"], sha, int(time.time()), len(content.encode("utf-8")))
+            if d.get("status") != "queued":
+                _db.requeue_document(d["id"])
+            _queue.kick()
+            return _db.get_document(d["id"]), 200
+    filename = webfetch._doc_name(page["title"], norm)
+    path = webfetch.store_web_copy(DATA_DIR, norm, content)
+    did = _db.create_web_document(cid, filename, len(content.encode("utf-8")), sha, norm, path)
+    _queue.kick()
+    return _db.get_document(did), 202
+
+
 def patch_source(sid: int, body: dict):
     if not _db.get_source(sid):
         raise ApiError("SOURCE_NOT_FOUND", "抓取源不存在", 404, sourceId=sid)
-    fields = {k: v for k, v in body.items() if k in ("label", "enabled", "recursive")}
+    fields = {k: v for k, v in body.items() if k in ("label", "enabled", "recursive", "depth", "maxPages", "allowPrivate")}
+    if "maxPages" in fields:
+        fields["max_pages"] = fields.pop("maxPages")
+    if "allowPrivate" in fields:
+        fields["allow_private"] = fields.pop("allowPrivate")
     if "intervalSec" in body:
         fields["interval_sec"] = body["intervalSec"]
     elif "interval_sec" in body:
@@ -744,7 +827,7 @@ class Handler(BaseHTTPRequestHandler):
                   "folders": self._route_sources, "sources": self._route_sources,
                   "memories": self._route_memories, "threads": self._route_memories,
                   "tokens": self._route_tokens, "queue": self._route_queue,
-                  "users": self._route_users}.get(r0)
+                  "users": self._route_users, "fetch": self._route_fetch}.get(r0)
             if fn is None:
                 raise ApiError("NOT_FOUND", "资源不存在", 404)
             fn(*ctx)
@@ -761,6 +844,16 @@ class Handler(BaseHTTPRequestHandler):
             handler._json(out[0], out[1])
         else:
             handler._json(out)
+
+    def _route_fetch(self, method, r0, r1, r2, q, body, raw, ctype):
+        """POST /api/fetch {url} —— 单 URL 抓取预览（不入库）。需 Bearer token 或任一知识库 editor+。"""
+        if method != "POST" or r1:
+            raise ApiError("METHOD_NOT_ALLOWED", "方法不允许", 405)
+        if self.uid:
+            roles = [c.get("member_role") or "" for c in list_collections(self.uid)]
+            if "owner" not in roles and "admin" not in roles and "editor" not in roles:
+                raise ApiError("FORBIDDEN", "需要任一知识库的编辑权限", 403)
+        return self._reply(self, fetch_url(body))
 
     def _route_health(self, method, r0, r1, r2, q, body, raw, ctype):
         if method != "GET":
@@ -873,6 +966,14 @@ class Handler(BaseHTTPRequestHandler):
             items["items"] = [d for d in items["items"] if self._can_read(d["collection_id"])]
             return self._json(items)
         if not r1 and method == "POST":
+            # 网页 URL 直接入库：{collectionId, url}（v0.5.0 多源抓取）
+            if body.get("url") and not body.get("content"):
+                try:
+                    cid_u = int(body.get("collectionId"))
+                except (TypeError, ValueError):
+                    raise ApiError("VALIDATION", "collectionId 必填", 422) from None
+                self._require(cid_u, "editor")
+                return self._reply(self, add_url_document(body))
             # multipart 上传 或 JSON base64 上传
             mp = self._read_multipart(raw, ctype)
             if mp:

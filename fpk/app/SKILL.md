@@ -8,9 +8,11 @@
 - **kb.list_collections**：列出知识库
 - **kb.list_documents**：列出文档
 - **kb.get_document**：文档详情 + 分块预览
-- **kb.add_document**：上传文档
+- **kb.add_document**：上传文档（支持 PDF/Word/PPT/Excel/EPUB/图片/文本）或传 `url` 抓取单网页入库
+- **kb.fetch_url**：抓取单个网页正文预览（不入库，默认拦截内网防 SSRF）
 - **kb.reparse**：重新解析文档（OCR/解析器变更后重跑，文件保留）
-- **kb.list_sources / kb.add_source / kb.scan_source**：授权目录抓取源（飞牛文件夹定时增量同步）
+- **kb.list_sources / kb.add_source / kb.scan_source**：多源抓取（`kind=folder` 飞牛授权目录增量同步，`kind=web` 网站同站 BFS 抓取）
+- **kb.list_users / kb.list_members / kb.add_member / kb.remove_member**：团队用户与四级权限（reader/editor/admin/owner）
 - **kb.list_memories / kb.add_memory / kb.delete_memory**：记忆（fact/preference/note，供 AI 长期引用）
 - **kb.list_threads / kb.save_thread**：会话线程（保存多轮对话）
 - **kb.health**：服务健康 + 统计
@@ -41,17 +43,28 @@ python3 /vol1/@appcenter/runiu-kb/cli.py collections
 # 检索
 python3 /vol1/@appcenter/runiu-kb/cli.py search "检索词" --limit 10
 
-# 上传文档
-python3 /vol1/@appcenter/runiu-kb/cli.py add /path/to/file.pdf --collection 1
+# 上传文档（支持 pdf/docx/pptx/xlsx/epub/图片/文本）
+python3 /vol1/@appcenter/runiu-kb/cli.py add /path/to/file.pptx --collection 1
+
+# 抓取网页（预览 / 直接入库）
+python3 /vol1/@appcenter/runiu-kb/cli.py fetch https://example.com/article
+python3 /vol1/@appcenter/runiu-kb/cli.py web-add https://example.com/article --collection 1
 
 # 重新解析（改了 OCR 配置后）
 python3 /vol1/@appcenter/runiu-kb/cli.py reparse 12
 
-# 授权目录抓取源
+# 抓取源（本地授权目录 / 网站 BFS）
 python3 /vol1/@appcenter/runiu-kb/cli.py folders                      # 查看已授权目录
 python3 /vol1/@appcenter/runiu-kb/cli.py source-add --path /vol1/1000/文档 --collection 1 --label 产品资料
+python3 /vol1/@appcenter/runiu-kb/cli.py source-add --url https://docs.example.com/ --collection 1 --depth 1 --max-pages 30
 python3 /vol1/@appcenter/runiu-kb/cli.py sources                      # 列表
 python3 /vol1/@appcenter/runiu-kb/cli.py source-scan 1               # 立即增量扫描
+
+# 团队用户与知识库成员（v0.4.0）
+python3 /vol1/@appcenter/runiu-kb/cli.py me
+python3 /vol1/@appcenter/runiu-kb/cli.py users
+python3 /vol1/@appcenter/runiu-kb/cli.py members --collection 1
+python3 /vol1/@appcenter/runiu-kb/cli.py member-add --collection 1 --uid 1002 --role editor
 
 # 记忆（AI 长期引用）
 python3 /vol1/@appcenter/runiu-kb/cli.py memory-add "用户偏好简洁中文回复" --kind preference

@@ -76,8 +76,8 @@ class IngestQueue:
 
     def _process_inner(self, doc: dict, doc_id: int):
         try:
-            # 文件路径：上传的 → uploads/<sha前12>_<filename>；目录抓取的 → 直接读 source_path（不复制）
-            if doc.get("source") == "folder":
+            # 文件路径：上传的 → uploads/<sha前12>_<filename>；目录抓取/网页抓取的 → 直接读 source_path（不复制）
+            if doc.get("source") in ("folder", "web"):
                 path = doc.get("source_path") or ""
                 if not path or not os.path.isfile(path):
                     self.db.set_document_status(doc_id, "failed", error="源文件不存在（可能已被移动/删除，或应用授权已回收）")

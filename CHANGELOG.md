@@ -1,5 +1,24 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.5.0 — 2026-12-22
+### 新增
+- **多源网页抓取**（纯标准库，无第三方依赖）
+  - `POST /api/fetch` 网页预览：抓取 → 正文提取（`<article>/<main>` 优先，按文本块密度回退；剔除 script/style/nav/footer/header/head）→ 同站链接列表；不入库
+  - 单 URL 入库：`POST /api/documents` 带 `url`（幂等：同 URL 返回已有 doc）；网页副本落盘 `uploads/web/`，`documents.source_url` 新列（ALTER TABLE，老数据兼容）
+  - **网站抓取源** `kind=web`：同站 BFS，`depth`（默认 1）/`maxPages`（默认 50）/`allowPrivate`；URL 归一（去 fragment、末段 `index.html|htm|php` → 目录）避免 `/` 与 `/index.html` 重复入库；再扫全跳过
+  - **SSRF 防护**：默认拒绝 127/8、10/8、172.16/12、192.168/16、169.254/16、::1、fc00::/7、fe80::/10、0.0.0.0 及 `file://` 等非 http(s) scheme；仅 `allowPrivate=true` 显式放行（UI 需勾选、API 需传参）
+  - 限制：单页 5MB、超时 20s、UA 自报 `runiu-kb/webfetch`
+- **上传类型扩展**（zipfile + 正则，零依赖）：`.pptx`（按 slideN 数字排序，`<a:t>` 文本，「# 幻灯片 N」）、`.xlsx`（sharedStrings 回填 + 行列表格）、`.epub`（container → OPF spine 顺序，去 HTML 标签）
+- UI：抓取源页区分 📂 目录 / 🌐 网站（深度/页数/允许内网）；文档页「🌐 抓取网页」按钮（预览正文 + 字数 + 入库）；网页文档显示来源 URL
+- MCP：`kb.fetch_url`；`kb.add_source` 支持 `kind=web`；`kb.add_document` 支持 `url`；CLI：`fetch URL`、`web-add URL`、`source-add --url ... --depth N --max-pages N --allow-private`
+- `scripts/run_e2e.sh`：一键真机 E2E（上传脚本+素材 → root 执行 → 打印脚本 sha1 防跑旧版 → 过滤输出）；`scripts/make_fixtures.py` 生成 OCR 素材
+### 修复
+- 队列竞态：URL 入库先建行后落盘，队列线程捞到「源文件不存在」→ 改先落盘再建行
+- 网站源查重用 `source_path`（文件路径）永远匹配不上 → 改用 `normalize_url(source_url)`
+### 测试
+- e2e_testbox **109/109**（新增 §12d 21 用例：现场起 127.0.0.1:18998 靶站，SSRF 拦截 502 / 非法 scheme / 预览 / 单 URL 入库幂等 / 解析就绪 / 搜索 / 网站源 SSRF 422 / BFS depth=2 pages=2 / URL 归一去重 / 深度二命中 / 再扫全跳过 / 最小 pptx·xlsx·epub 上传解析检索 / UI 门禁 / MCP kb.fetch_url）+ verify_install 15/15
+- 正式机 fnos-heiyu：health v0.5.0 / fts5 / `runiu-kb` 用户 / unix socket ✓
+
 ## v0.4.1 — 2026-12-22
 ### 修复
 - **前端整页全黑、点菜单无反应**（v0.3.0 / v0.4.0 均受影响）：`async function render()` 在 v0.3.0 写抓取源视图时被误删，所有 `views.*` 都没人调用。已恢复。

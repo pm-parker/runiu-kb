@@ -90,7 +90,7 @@ mark{background:rgba(224,162,60,.3);color:var(--text);border-radius:3px;padding:
   </aside>
   <main class="main" id="main"></main>
 </div>
-<input type="file" id="fileInput" multiple style="display:none" accept=".pdf,.docx,.txt,.md,.html,.htm,.json,.csv,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp">
+<input type="file" id="fileInput" multiple style="display:none" accept=".pdf,.docx,.pptx,.xlsx,.epub,.txt,.md,.html,.htm,.json,.csv,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp">
 <script>
 "use strict";
 // API base 随网关前缀自适应：飞牛统一网关下页面在 /app/<name>/ 下，
@@ -128,48 +128,74 @@ views.sources = async () => {
   const [cols, r, fr] = await Promise.all([api("/collections"), api("/sources"), api("/folders")]);
   const items = r.items || [], folders = fr.roots || [];
   return `
-    <h1>抓取源</h1><div class="sub">授权目录增量扫描：飞牛文件管理里授权过的文件夹，定时同步新文件入库，不改原文件</div>
+    <h1>抓取源</h1><div class="sub">多源自动同步：支持飞牛已授权目录增量扫描，以及网站 URL 定期抓取（同站 BFS，默认拦截内网防 SSRF）</div>
     <div class="row" style="margin-bottom:16px">
-      <button onclick="newSource()">＋ 新建抓取源</button>
+      <button onclick="newSource('','folder')">＋ 新建目录源</button>
+      <button onclick="newSource('','web')">🌐 新建网站源</button>
       <button class="ghost" onclick="render()">🔄 刷新</button>
       <span style="font-size:12px;color:var(--muted)">已授权目录 ${folders.length} 个${fr.available ? "" : " · <span style='color:var(--warn)'>飞牛 API 不可用，回退环境变量</span>"}</span>
     </div>
-    <div class="list">${items.length ? items.map(s => `
+    <div class="list">${items.length ? items.map(s => {
+      const isWeb = s.kind === "web";
+      const extra = isWeb ? ` · 深度 ${s.depth ?? 1} / 上限 ${s.max_pages ?? 20} 页${s.allow_private ? " · 允许内网" : ""}` : "";
+      return `
       <div class="item">
         <div class="grow">
-          <div class="name">${esc(s.label || s.path)}</div>
-          <div class="meta">${esc(s.path)} → ${esc((cols.items.find(c => c.id === s.collection_id)||{}).name || "#"+s.collection_id)} · ${s.file_count} 文件 · 每 ${fmtInterval(s.interval_sec)} · 上次 ${fmtTime(s.last_scan_at)}${s.last_error ? " · <span style='color:var(--err)'>"+esc(s.last_error)+"</span>" : ""}${s.enabled ? "" : " · <span style='color:var(--warn)'>已暂停</span>"}</div>
+          <div class="name">${isWeb ? "🌐 " : "📂 "}${esc(s.label || s.path)}</div>
+          <div class="meta">${esc(s.path)} → ${esc((cols.items.find(c => c.id === s.collection_id)||{}).name || "#"+s.collection_id)} · ${s.file_count} ${isWeb ? "页" : "文件"}${extra} · ${s.interval_sec ? "每 " + fmtInterval(s.interval_sec) : "手动触发"} · 上次 ${fmtTime(s.last_scan_at)}${s.last_error ? " · <span style='color:var(--err)'>"+esc(s.last_error)+"</span>" : ""}${s.enabled ? "" : " · <span style='color:var(--warn)'>已暂停</span>"}</div>
         </div>
         <button class="ghost" onclick="scanSource(${s.id})" ${s.enabled ? "" : "disabled"}>立即扫描</button>
         <button class="ghost" onclick="toggleSource(${s.id},${s.enabled ? 0 : 1})">${s.enabled ? "暂停" : "启用"}</button>
         <button class="ghost" onclick="editSource(${s.id})">编辑</button>
         <button class="danger" onclick="delSource(${s.id},'${esc(s.path)}')">删除</button>
-      </div>`).join("") : '<div class="empty">还没有抓取源。点「新建抓取源」，选一个已授权目录开始</div>'}</div>
+      </div>`;
+    }).join("") : '<div class="empty">还没有抓取源。点「新建目录源」或「新建网站源」开始</div>'}</div>
     <div class="list" style="padding:16px;margin-top:16px">
       <div style="font-size:13px;margin-bottom:8px">📂 当前已授权目录（点击快速创建）</div>
-      ${folders.length ? folders.map(f => `<div class="item"><div class="grow"><div class="name" style="font-weight:500;font-size:13px">${esc(f.label || f.path)}</div><div class="meta">${esc(f.path)}${f.readable ? "" : " · <span style='color:var(--err)'>无读权限</span>"}</div></div><button class="ghost" onclick="newSource('${esc(f.path)}')">＋ 建源</button></div>`).join("") : '<div class="empty">' + esc(fr.hint || "暂无。请在飞牛「文件管理」里对本应用授权文件夹") + '</div>'}
+      ${folders.length ? folders.map(f => `<div class="item"><div class="grow"><div class="name" style="font-weight:500;font-size:13px">${esc(f.label || f.path)}</div><div class="meta">${esc(f.path)}${f.readable ? "" : " · <span style='color:var(--err)'>无读权限</span>"}</div></div><button class="ghost" onclick="newSource('${esc(f.path)}','folder')">＋ 建源</button></div>`).join("") : '<div class="empty">' + esc(fr.hint || "暂无。请在飞牛「文件管理」里对本应用授权文件夹") + '</div>'}
     </div>`;
 };
 
 function fmtInterval(sec) {
   sec = Number(sec) || 0;
+  if (!sec) return "手动";
   if (sec % 86400 === 0) return (sec/86400) + " 天";
   if (sec % 3600 === 0) return (sec/3600) + " 小时";
   if (sec % 60 === 0) return (sec/60) + " 分钟";
   return sec + " 秒";
 }
-function newSource(path) {
+function toggleSourceKind() {
+  const isWeb = document.getElementById("mKind").value === "web";
+  document.getElementById("mFolderBox").style.display = isWeb ? "none" : "block";
+  document.getElementById("mWebBox").style.display = isWeb ? "block" : "none";
+}
+function newSource(path, kind) {
+  const k = kind === "web" ? "web" : "folder";
   api("/collections").then(r => {
     const cols = r.items || [];
-    showModal("新建抓取源", `
+    showModal(k === "web" ? "新建网站抓取源" : "新建目录抓取源", `
       <label>目标知识库</label><select id="mCol">${cols.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
-      <label>授权目录</label><input id="mPath" value="${esc(path || "")}" placeholder="/vol1/1000/我的文档" list="folderList">
-      <datalist id="folderList">${(state.folders||[]).map(f => `<option value="${esc(f)}">`).join("")}</datalist>
-      <label>标签（可选）</label><input id="mLabel" placeholder="如：产品资料">
-      <label>扫描间隔</label><select id="mInterval">
-        <option value="300">5 分钟</option><option value="900">15 分钟</option><option value="3600" selected>1 小时</option><option value="21600">6 小时</option><option value="86400">24 小时</option>
+      <label>抓取源类型</label><select id="mKind" onchange="toggleSourceKind()">
+        <option value="folder" ${k==="folder"?"selected":""}>📂 授权本地目录</option>
+        <option value="web" ${k==="web"?"selected":""}>🌐 网站 URL（BFS 同站抓取）</option>
       </select>
-      <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="mRecursive" checked style="width:auto"> 递归子目录</label>
+      <div id="mFolderBox" style="display:${k==="web"?"none":"block"}">
+        <label>授权目录</label><input id="mPath" value="${esc(path || "")}" placeholder="/vol1/1000/我的文档" list="folderList">
+        <datalist id="folderList">${(state.folders||[]).map(f => `<option value="${esc(f)}">`).join("")}</datalist>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="mRecursive" checked style="width:auto"> 递归子目录</label>
+      </div>
+      <div id="mWebBox" style="display:${k==="web"?"block":"none"}">
+        <label>起始网址（http/https）</label><input id="mUrl" value="${esc(k==="web"?(path||""):"")}" placeholder="https://docs.example.com/">
+        <div class="row" style="margin-top:8px">
+          <div class="grow"><label>抓取深度（0=仅本页，≤2）</label><input id="mDepth" type="number" min="0" max="2" value="1"></div>
+          <div class="grow"><label>最大页数（≤100）</label><input id="mMaxPages" type="number" min="1" max="100" value="20"></div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="mAllowPrivate" style="width:auto"> 允许访问局域网/内网地址（谨慎开启）</label>
+      </div>
+      <label>标签（可选）</label><input id="mLabel" placeholder="如：产品文档">
+      <label>扫描间隔</label><select id="mInterval">
+        <option value="0">仅手动扫描</option><option value="300">5 分钟</option><option value="900">15 分钟</option><option value="3600" selected>1 小时</option><option value="21600">6 小时</option><option value="86400">24 小时</option>
+      </select>
       <div class="row" style="margin-top:16px"><button onclick="submitSource()">创建</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
   });
 }
@@ -177,36 +203,69 @@ function editSource(id) {
   api("/sources").then(r => {
     const s = (r.items || []).find(x => x.id === id);
     if (!s) { toast("抓取源不存在", true); return; }
-    showModal("编辑抓取源", `
+    const isWeb = s.kind === "web";
+    showModal(isWeb ? "编辑网站抓取源" : "编辑目录抓取源", `
       <label>标签</label><input id="mLabel" value="${esc(s.label)}">
       <label>扫描间隔</label><select id="mInterval">
-        ${[300,900,3600,21600,86400].map(v => `<option value="${v}" ${v===s.interval_sec?"selected":""}>${fmtInterval(v)}</option>`).join("")}
+        ${[0,300,900,3600,21600,86400].map(v => `<option value="${v}" ${v===s.interval_sec?"selected":""}>${fmtInterval(v)}</option>`).join("")}
       </select>
-      <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="mRecursive" ${s.recursive?"checked":""} style="width:auto"> 递归子目录</label>
-      <div class="row" style="margin-top:16px"><button onclick="submitEditSource(${s.id})">保存</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
+      ${isWeb ? `
+      <div class="row" style="margin-top:8px">
+        <div class="grow"><label>抓取深度（0-2）</label><input id="mDepth" type="number" min="0" max="2" value="${s.depth ?? 1}"></div>
+        <div class="grow"><label>最大页数（1-100）</label><input id="mMaxPages" type="number" min="1" max="100" value="${s.max_pages ?? 20}"></div>
+      </div>` : `
+      <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="mRecursive" ${s.recursive?"checked":""} style="width:auto"> 递归子目录</label>`}
+      <div class="row" style="margin-top:16px"><button onclick="submitEditSource(${s.id},'${isWeb?"web":"folder"}')">保存</button><button class="ghost" onclick="hideModal()">取消</button></div>`);
   });
 }
 async function submitSource() {
   try {
-    await api("/sources", {method:"POST", body: JSON.stringify({
-      collectionId: Number(document.getElementById("mCol").value), path: document.getElementById("mPath").value.trim(),
-      label: document.getElementById("mLabel").value, intervalSec: Number(document.getElementById("mInterval").value),
-      recursive: document.getElementById("mRecursive").checked ? 1 : 0})});
+    const kind = document.getElementById("mKind").value;
+    const payload = {
+      collectionId: Number(document.getElementById("mCol").value),
+      kind,
+      label: document.getElementById("mLabel").value,
+      intervalSec: Number(document.getElementById("mInterval").value)
+    };
+    if (kind === "web") {
+      payload.url = document.getElementById("mUrl").value.trim();
+      payload.depth = Number(document.getElementById("mDepth").value);
+      payload.maxPages = Number(document.getElementById("mMaxPages").value);
+      payload.allowPrivate = document.getElementById("mAllowPrivate").checked;
+    } else {
+      payload.path = document.getElementById("mPath").value.trim();
+      payload.recursive = document.getElementById("mRecursive").checked ? 1 : 0;
+    }
+    await api("/sources", {method:"POST", body: JSON.stringify(payload)});
     hideModal(); toast("抓取源已创建"); render();
   } catch(e) { toast(e.message, true); }
 }
-async function submitEditSource(id) {
+async function submitEditSource(id, kind) {
   try {
-    await api("/sources/" + id, {method:"PATCH", body: JSON.stringify({
-      label: document.getElementById("mLabel").value, intervalSec: Number(document.getElementById("mInterval").value),
-      recursive: document.getElementById("mRecursive").checked ? 1 : 0})});
+    const payload = {
+      label: document.getElementById("mLabel").value,
+      intervalSec: Number(document.getElementById("mInterval").value)
+    };
+    if (kind === "web") {
+      payload.depth = Number(document.getElementById("mDepth").value);
+      payload.maxPages = Number(document.getElementById("mMaxPages").value);
+    } else {
+      payload.recursive = document.getElementById("mRecursive").checked ? 1 : 0;
+    }
+    await api("/sources/" + id, {method:"PATCH", body: JSON.stringify(payload)});
     hideModal(); toast("已保存"); render();
   } catch(e) { toast(e.message, true); }
 }
 async function scanSource(id) {
   toast("扫描中…");
-  try { const r = await api("/sources/" + id + "/scan", {method:"POST"}); toast("扫描完成：" + r.stat.added + " 新增 / " + r.stat.skipped + " 已存在 / " + r.stat.ignored + " 忽略"); render(); }
-  catch(e) { toast(e.message, true); }
+  try {
+    const r = await api("/sources/" + id + "/scan", {method:"POST"});
+    const st = r.stat || {};
+    const msg = r.source && r.source.kind === "web"
+      ? `抓取完成：${st.pages||0} 页（${st.added||0} 新增 / ${st.updated||0} 更新 / ${st.skipped||0} 跳过）`
+      : `扫描完成：${st.added||0} 新增 / ${st.skipped||0} 已存在 / ${st.ignored||0} 忽略`;
+    toast(msg); render();
+  } catch(e) { toast(e.message, true); }
 }
 async function toggleSource(id, enabled) {
   try { await api("/sources/" + id, {method:"PATCH", body: JSON.stringify({enabled})}); render(); }
@@ -412,7 +471,7 @@ views.documents = async () => {
   const colName = state.collectionId ? (await api("/collections")).items.find(c => c.id === state.collectionId)?.name : "";
   return `
     <h1>文档${colName ? " · " + esc(colName) : ""}</h1>
-    <div class="sub">上传 PDF / Word / TXT / Markdown / HTML，自动解析入库</div>
+    <div class="sub">上传 PDF / Word / PPT / Excel / EPUB / TXT / Markdown / HTML，自动解析入库</div>
     <div class="upload-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
       点击或拖拽文件到此处上传（≤64 MiB）
     </div>
@@ -421,13 +480,14 @@ views.documents = async () => {
         <option value="">全部知识库</option>
         ${(await api("/collections")).items.map(c => `<option value="${c.id}" ${c.id===state.collectionId?"selected":""}>${esc(c.name)}</option>`).join("")}
       </select>
+      <button onclick="openFetchUrl()">🌐 抓取网页</button>
       <button class="ghost" onclick="render()">🔄 刷新</button>
     </div>
     <div class="list">${items.length ? items.map(d => `
       <div class="item">
         <div class="grow">
-          <div class="name">${esc(d.filename)}</div>
-          <div class="meta">${fmtSize(d.size_bytes)} · ${d.chunk_count} 块 · ${fmtTime(d.created_at)}${d.note ? " · <span style='color:var(--accent)'>"+esc(d.note)+"</span>" : ""}${d.error ? " · <span style='color:var(--err)'>"+esc(d.error)+"</span>" : ""}</div>
+          <div class="name">${d.source==="web"?"🌐 ":""}${esc(d.filename)}</div>
+          <div class="meta">${fmtSize(d.size_bytes)} · ${d.chunk_count} 块 · ${fmtTime(d.created_at)}${d.source==="web" && d.source_url ? " · " + esc(d.source_url.slice(0,60)) : ""}${d.note ? " · <span style='color:var(--accent)'>"+esc(d.note)+"</span>" : ""}${d.error ? " · <span style='color:var(--err)'>"+esc(d.error)+"</span>" : ""}</div>
         </div>
         <span class="badge ${d.status}">${{ready:"就绪",queued:"排队",failed:"失败",processing:"处理中"}[d.status]||d.status}</span>
         <button class="ghost" onclick="viewDoc(${d.id})">分块</button>
@@ -492,6 +552,45 @@ views.settings = async () => {
 
 // ---------- 动作 ----------
 function go(view, collectionId) { state.view = view; if (collectionId !== undefined) state.collectionId = collectionId; render(); }
+function openFetchUrl() {
+  api("/collections").then(r => {
+    const cols = r.items || [];
+    if (!cols.length) { toast("请先创建知识库", true); return; }
+    showModal("抓取网页入库", `
+      <label>目标知识库</label><select id="mFetchCol">${cols.map(c => `<option value="${c.id}" ${c.id===state.collectionId?"selected":""}>${esc(c.name)}</option>`).join("")}</select>
+      <label>网页地址（http/https）</label><input id="mFetchUrl" placeholder="https://example.com/article">
+      <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="mFetchPriv" style="width:auto"> 允许访问局域网/内网地址</label>
+      <div id="mFetchPreview" style="margin-top:10px;font-size:12px;color:var(--muted);max-height:160px;overflow:auto;white-space:pre-wrap"></div>
+      <div class="row" style="margin-top:16px">
+        <button class="ghost" onclick="previewFetchUrl()">预览正文</button>
+        <button onclick="submitFetchUrl()">抓取入库</button>
+        <button class="ghost" onclick="hideModal()">取消</button>
+      </div>`);
+  });
+}
+async function previewFetchUrl() {
+  const url = document.getElementById("mFetchUrl").value.trim();
+  const allowPrivate = document.getElementById("mFetchPriv").checked;
+  const box = document.getElementById("mFetchPreview");
+  if (!url) { toast("请输入网址", true); return; }
+  box.textContent = "抓取预览中…";
+  try {
+    const r = await api("/fetch", {method:"POST", body: JSON.stringify({url, allowPrivate})});
+    box.textContent = `标题：${r.title}\n字数：${r.textLength} · 同站链接：${r.linkCount}\n\n${(r.text||"").slice(0,400)}`;
+  } catch(e) { box.textContent = "预览失败：" + e.message; }
+}
+async function submitFetchUrl() {
+  const url = document.getElementById("mFetchUrl").value.trim();
+  const collectionId = Number(document.getElementById("mFetchCol").value);
+  const allowPrivate = document.getElementById("mFetchPriv").checked;
+  if (!url) { toast("请输入网址", true); return; }
+  toast("抓取并入库中…");
+  try {
+    const d = await api("/documents", {method:"POST", body: JSON.stringify({collectionId, url, allowPrivate})});
+    hideModal(); toast(`已入库：${d.filename}（后台解析中）`); render();
+  } catch(e) { toast(e.message, true); }
+}
+
 function newCollection() {
   showModal("新建知识库", `
     <label>名称</label><input id="mName" placeholder="如：产品文档">

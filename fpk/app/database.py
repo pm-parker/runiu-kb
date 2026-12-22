@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -230,6 +230,20 @@ class Database:
             conn.execute("ALTER TABLE collections ADD COLUMN owner_uid INTEGER NOT NULL DEFAULT 0")
         if "visibility" not in ccols:
             conn.execute("ALTER TABLE collections ADD COLUMN visibility TEXT NOT NULL DEFAULT 'shared'")
+        # v0.5.0 多源抓取：sources 支持 kind='folder'|'web' 及网页抓取参数
+        scols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)").fetchall()}
+        if "kind" not in scols:
+            conn.execute("ALTER TABLE sources ADD COLUMN kind TEXT NOT NULL DEFAULT 'folder'")
+        if "depth" not in scols:
+            conn.execute("ALTER TABLE sources ADD COLUMN depth INTEGER NOT NULL DEFAULT 1")
+        if "max_pages" not in scols:
+            conn.execute("ALTER TABLE sources ADD COLUMN max_pages INTEGER NOT NULL DEFAULT 30")
+        if "allow_private" not in scols:
+            conn.execute("ALTER TABLE sources ADD COLUMN allow_private INTEGER NOT NULL DEFAULT 0")
+        # v0.5.0：网页文档的原始 URL（source_path 存副本文件路径，两者分离以消除队列竞态）
+        if "source_url" not in cols:
+            conn.execute("ALTER TABLE documents ADD COLUMN source_url TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_documents_source_url ON documents(source_url)")
 
     # ---------------- collections ----------------
     def list_collections(self, uid: int = 0):
@@ -588,13 +602,19 @@ class Database:
         return dict(r) if r else None
 
     def create_source(self, collection_id: int, path: str, label: str = "", recursive: int = 1,
-                      interval_sec: int = 0) -> int:
+                      interval_sec: int = 0, kind: str = "folder", depth: int = 1,
+                      max_pages: int = 30, allow_private: int = 0) -> int:
         conn = self._conn()
         with self._write_lock:
-            cur = conn.execute(
-                "INSERT INTO sources(collection_id, path, label, recursive, interval_sec) VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(collection_id, path) DO UPDATE SET enabled = 1, label = excluded.label",
-                (collection_id, path, label, int(bool(recursive)), int(interval_sec or 0)),
+            conn.execute(
+                "INSERT INTO sources(collection_id, path, label, recursive, interval_sec, kind, depth, max_pages, allow_private) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(collection_id, path) DO UPDATE SET enabled = 1, label = excluded.label, "
+                "kind = excluded.kind, depth = excluded.depth, max_pages = excluded.max_pages, "
+                "allow_private = excluded.allow_private, interval_sec = excluded.interval_sec",
+                (collection_id, path, label, int(bool(recursive)), int(interval_sec or 0),
+                 kind or "folder", int(depth if depth is not None else 1),
+                 int(max_pages or 30), int(bool(allow_private))),
             )
             conn.commit()
             rid = conn.execute("SELECT id FROM sources WHERE collection_id = ? AND path = ?",
@@ -602,7 +622,7 @@ class Database:
             return int(rid)
 
     def update_source(self, sid: int, **fields):
-        allowed = ("label", "enabled", "recursive", "interval_sec")
+        allowed = ("label", "enabled", "recursive", "interval_sec", "depth", "max_pages", "allow_private")
         sets, vals = [], []
         for k in allowed:
             if k in fields:
@@ -667,6 +687,34 @@ class Database:
                 "UPDATE documents SET sha256 = ?, source_mtime = ?, size_bytes = ?, updated_at = datetime('now') WHERE id = ?",
                 (sha256, int(mtime), int(size_bytes), doc_id))
             conn.commit()
+
+    def set_document_source_path(self, doc_id: int, path: str):
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute("UPDATE documents SET source_path = ? WHERE id = ?", (path, doc_id))
+            conn.commit()
+
+    def create_web_document(self, collection_id: int, filename: str, size_bytes: int,
+                            sha256: str, url: str, source_path: str = "") -> int:
+        """网页抓取文档：source='web'，source_path 存副本文件路径（URL 存 source_url）。
+        调用方必须**先落盘副本**再调本方法，source_path 填已存在的文件路径（避免队列竞态）。"""
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO documents(collection_id, filename, content_type, size_bytes, sha256, status, "
+                "source, source_path, source_mtime, source_url) VALUES (?, ?, 'text/markdown', ?, ?, 'queued', 'web', ?, ?, ?)",
+                (collection_id, filename, int(size_bytes), sha256, source_path, int(time.time()), url))
+            conn.commit()
+            return self._lastrowid(cur)
+
+    def web_documents(self, collection_id: int | None = None) -> list:
+        conn = self._conn()
+        if collection_id is None:
+            rows = conn.execute("SELECT * FROM documents WHERE source = 'web'").fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM documents WHERE source = 'web' AND collection_id = ?",
+                                (collection_id,)).fetchall()
+        return [dict(r) for r in rows]
 
     def folder_documents(self, collection_id: int | None = None) -> list:
         conn = self._conn()

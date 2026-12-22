@@ -6,12 +6,14 @@
 - html / htm         → 去标签提取正文
 - pdf                 → 纯标准库 PDF 文本提取（FlateDecode + 内容流解析）
 - docx                → zip + word/document.xml 解析
+- pptx / xlsx / epub  → v0.5.0 新增：zip + xml 解析（纯标准库）
 - 其它                → 尝试 utf-8 读，失败报错
 
 设计约束：零第三方依赖（飞牛原生 FPK 只有系统 python3.11）。
 PDF 提取是尽力而为：覆盖文本型 PDF；扫描版（图片型）返回空并标记 needs_ocr。
 """
 import io
+import os
 import re
 import zipfile
 import zlib
@@ -82,6 +84,146 @@ def _extract_docx(data: bytes) -> str:
     text = (text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
                 .replace("&quot;", '"').replace("&apos;", "'"))
     return text.strip()
+
+
+# ------------------------------------------------------------------ OOXML（pptx / xlsx）
+# 都是 zip + xml，纯标准库可解。只提取文字，不还原版式。
+
+def _open_zip(data: bytes, label: str):
+    try:
+        return zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as e:
+        raise ExtractError("%s 解析失败（非 zip）：%r" % (label, e)) from e
+
+
+def _xml_unescape(s: str) -> str:
+    return (s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+             .replace("&apos;", "'").replace("&amp;", "&"))
+
+
+def _extract_pptx(data: bytes) -> str:
+    """每张幻灯片 → 「# 幻灯片 N」+ 所有 <a:t> 文本。按 slideN.xml 的 N 排序。"""
+    zf = _open_zip(data, "pptx")
+    names = [n for n in zf.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)]
+    if not names:
+        raise ExtractError("pptx 缺少 ppt/slides/*.xml")
+    names.sort(key=lambda n: int(re.search(r"slide(\d+)", n).group(1)))  # type: ignore[union-attr]
+    out = []
+    for i, n in enumerate(names, 1):
+        try:
+            xml = zf.read(n).decode("utf-8", "replace")
+        except OSError as e:
+            raise ExtractError("pptx 读取失败：%r" % e) from e
+        # 段落边界 <a:p/> </a:p> → 换行
+        xml = re.sub(r"</a:p>", "\n", xml)
+        texts = []
+        for line in xml.split("\n"):
+            t = "".join(_xml_unescape(x) for x in re.findall(r"<a:t[^>]*>(.*?)</a:t>", line, re.S))
+            if t.strip():
+                texts.append(t)
+        out.append("# 幻灯片 %d\n%s" % (i, "\n".join(texts)))
+    return "\n\n".join(out).strip()
+
+
+def _extract_xlsx(data: bytes) -> str:
+    """每个 sheet → 「## 工作表：<名>」+ 逐行单元格（制表符分隔）。
+    处理 sharedStrings（绝大多数 xlsx 文本都在这里）、inlineStr、数值直接存 <v>。"""
+    zf = _open_zip(data, "xlsx")
+    shared: list = []
+    if "xl/sharedStrings.xml" in zf.namelist():
+        xml = zf.read("xl/sharedStrings.xml").decode("utf-8", "replace")
+        for si in re.findall(r"<si>(.*?)</si>", xml, re.S):
+            shared.append(_xml_unescape("".join(re.findall(r"<t[^>]*>(.*?)</t>", si, re.S))))
+    # sheet 名映射
+    sheet_names: dict = {}
+    if "xl/workbook.xml" in zf.namelist():
+        wb = zf.read("xl/workbook.xml").decode("utf-8", "replace")
+        rels = {}
+        if "xl/_rels/workbook.xml.rels" in zf.namelist():
+            rx = zf.read("xl/_rels/workbook.xml.rels").decode("utf-8", "replace")
+            for rid, target in re.findall(r'<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"', rx):
+                rels[rid] = target.lstrip("/")
+            if not rels:  # 属性顺序可能反
+                for target, rid in re.findall(r'<Relationship[^>]*Target="([^"]+)"[^>]*Id="([^"]+)"', rx):
+                    rels[rid] = target.lstrip("/")
+        for name, rid in re.findall(r'<sheet[^>]*name="([^"]+)"[^>]*r:id="([^"]+)"', wb):
+            t = rels.get(rid, "")
+            if t and not t.startswith("xl/"):
+                t = "xl/" + t
+            sheet_names[t] = _xml_unescape(name)
+        if not sheet_names:  # 属性顺序可能反
+            for rid, name in re.findall(r'<sheet[^>]*r:id="([^"]+)"[^>]*name="([^"]+)"', wb):
+                t = rels.get(rid, "")
+                if t and not t.startswith("xl/"):
+                    t = "xl/" + t
+                sheet_names[t] = _xml_unescape(name)
+    sheets = sorted(n for n in zf.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
+    if not sheets:
+        raise ExtractError("xlsx 缺少 xl/worksheets/*.xml")
+    out = []
+    for n in sheets:
+        xml = zf.read(n).decode("utf-8", "replace")
+        title = sheet_names.get(n) or os.path.basename(n)
+        rows = []
+        for row in re.findall(r"<row[^>]*>(.*?)</row>", xml, re.S):
+            cells = []
+            for attrs, inner in re.findall(r"<c([^>]*)>(.*?)</c>", row, re.S):
+                if "t=\"s\"" in attrs:
+                    v = re.search(r"<v>(.*?)</v>", inner, re.S)
+                    try:
+                        cells.append(shared[int(v.group(1))] if v else "")
+                    except (ValueError, IndexError):
+                        cells.append("")
+                elif "t=\"inlineStr\"" in attrs:
+                    cells.append(_xml_unescape("".join(re.findall(r"<t[^>]*>(.*?)</t>", inner, re.S))))
+                else:
+                    v = re.search(r"<v>(.*?)</v>", inner, re.S)
+                    cells.append(_xml_unescape(v.group(1)) if v else "")
+            rows.append("\t".join(cells))
+        out.append("## 工作表：%s\n%s" % (title, "\n".join(rows)))
+    return "\n\n".join(out).strip()
+
+
+# ------------------------------------------------------------------ EPUB
+def _extract_epub(data: bytes) -> str:
+    """EPUB = zip + XHTML。按 spine 顺序读 ops:manifest 里的 XHTML 文档，去标签提取正文。"""
+    zf = _open_zip(data, "epub")
+    names = zf.namelist()
+    container = "META-INF/container.xml"
+    if container not in names:
+        raise ExtractError("epub 缺少 META-INF/container.xml")
+    cx = zf.read(container).decode("utf-8", "replace")
+    m = re.search(r'full-path="([^"]+)"', cx)
+    if not m:
+        raise ExtractError("epub container.xml 缺少 full-path")
+    opf_path = m.group(1)
+    opf_dir = os.path.dirname(opf_path)
+    opf = zf.read(opf_path).decode("utf-8", "replace")
+    # manifest: id → href
+    manifest = {}
+    for item in re.findall(r"<item[^>]*>", opf):
+        mid = re.search(r'\bid="([^"]+)"', item)
+        href = re.search(r'\bhref="([^"]+)"', item)
+        if mid and href:
+            manifest[mid.group(1)] = href.group(1)
+    # spine: idref 顺序
+    spine = re.findall(r'<itemref[^>]*idref="([^"]+)"', opf)
+    if not spine:
+        raise ExtractError("epub 缺少 spine")
+    out = []
+    for i, idref in enumerate(spine, 1):
+        href = manifest.get(idref)
+        if not href:
+            continue
+        path = href.lstrip("./") if not opf_dir else opf_dir + "/" + href.lstrip("./")
+        path = os.path.normpath(path).replace("\\", "/")
+        if path not in names:
+            continue
+        xhtml = zf.read(path).decode("utf-8", "replace")
+        text = _extract_html(xhtml.encode("utf-8"))
+        if text.strip():
+            out.append("# 第 %d 节\n%s" % (i, text))
+    return "\n\n".join(out).strip()
 
 
 # ------------------------------------------------------------------ PDF
@@ -169,6 +311,16 @@ def extract(data: bytes, filename: str = "", content_type: str = "") -> tuple:
 
     if name.endswith(".docx") or ct == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
         return _extract_docx(data), False
+
+    import os as _os
+    if name.endswith(".pptx") or ct == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+        return _extract_pptx(data), False
+
+    if name.endswith(".xlsx") or ct == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+        return _extract_xlsx(data), False
+
+    if name.endswith(".epub") or ct == "application/epub+zip":
+        return _extract_epub(data), False
 
     if name.endswith((".html", ".htm")) or "html" in ct:
         return _extract_html(data), False

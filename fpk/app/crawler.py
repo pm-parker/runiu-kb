@@ -19,14 +19,18 @@ import threading
 import time
 
 import fnos_api
+import webfetch
 
-SUPPORTED_EXT = {".pdf", ".docx", ".txt", ".md", ".html", ".htm", ".json", ".csv",
+SUPPORTED_EXT = {".pdf", ".docx", ".pptx", ".xlsx", ".epub", ".txt", ".md", ".html", ".htm", ".json", ".csv",
                  ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 SKIP_DIRS = {"@eaDir", "#recycle", ".thumbnails", "@Recycle", ".git", "node_modules", "__pycache__"}
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_FILES_PER_SCAN = 2000
 MIME = {".pdf": "application/pdf",
         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".epub": "application/epub+zip",
         ".html": "text/html", ".htm": "text/html", ".md": "text/markdown", ".txt": "text/plain",
         ".json": "application/json", ".csv": "text/csv",
         ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".bmp": "image/bmp",
@@ -208,10 +212,11 @@ def _walk(root: str, recursive: bool):
 class CrawlScheduler:
     """按 source.interval_sec 周期扫描（0 = 仅手动）。单线程，避免和解析队列抢 IO。"""
 
-    def __init__(self, db, kick=None, interval=60):
+    def __init__(self, db, kick=None, interval=60, data_dir: str = "/data"):
         self.db = db
         self.kick = kick
         self.interval = interval
+        self.data_dir = data_dir
         self._stop = None
         self._thread = None
         self.last_error = ""
@@ -261,6 +266,8 @@ class CrawlScheduler:
             raise CrawlError("抓取源不存在")
         self.running = True
         try:
+            if src.get("kind") == "web":
+                return webfetch.crawl_source(self.db, src, self.kick, self.data_dir)
             return scan_source(self.db, src, self.kick)
         finally:
             self.running = False

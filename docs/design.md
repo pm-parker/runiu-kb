@@ -251,7 +251,15 @@ GET  /api/status                    # 运行状态（队列、解析进度）
 - **根因**：写 `views.sources` 时用 `const views = {};` 作 edit 锚点替换，把锚点后面的整个 `async function render()` 定义（含导航高亮 + `main.innerHTML = await views[state.view]()`）误删。`views.xxx` 全是 async 函数，没有 render 就永远没人调用它们。
 - **为什么漏检**：E2E 和 verify_install 只 grep `views.sources` / `openMembers` 等**字符串存在**，从没在浏览器里执行过 UI；render 缺失不影响任何字符串匹配。
 - **修复 + 防复发**：`scripts/check_ui.py` 解析 `<script>` 收集已定义标识符（function/const/let/var/解构/views.x=/state.x=），对比 `on*="..."` 属性和裸调用，报出未定义的；并要求 `render/go/api/toast/esc/showModal/hideModal/setupUpload/loadMe` 必须存在、导航 `data-view` 必须有对应 `views.x`。已接入 `deploy.sh`（打包前 exit 1）和 `e2e_testbox.sh`（把真机取到的 HTML 喂进去）。对 v0.4.0 原文件验证：准确报出 `关键函数缺失: ['render']`。
-- **残余风险**：check_ui 只能挡「引用未定义」，挡不了运行时异常（如 API 返 null 导致 `.map` 报错）。后续可用 node 跑一遍 `views.*()` 配 mock api 做真实渲染测试。
+- 残余风险：check_ui 只能挡「引用未定义」，挡不了运行时异常（如 API 返 null 导致 `.map` 报错）。后续可用 node 跑一遍 `views.*()` 配 mock api 做真实渲染测试。
+
+### v0.5.0 多源网页抓取与上传类型扩展
+- **多源抓取（`webfetch.py`）**：零依赖标准库 `urllib.request + ipaddress + html.parser` 实现单 URL 预览（`POST /api/fetch`）、单 URL 幂等入库（`POST /api/documents` 带 `url`）、同站 BFS 网站抓取源（`sources.kind='web'`，支持 `depth`/`max_pages`/`allow_private`）。
+- **SSRF 防护**：DNS 解析全部 A/AAAA 后用 `ipaddress` 校验，默认阻断回环/私网/链路本地/未指定/组播/保留地址及非 `http(s)` scheme；仅 `allowPrivate=true` 显式放行内网靶站。限制单页 5MB、20s 超时。
+- **正文提取与 URL 去重**：优先提取 `<article>/<main>`，剔除 `<script/style/nav/footer/header/aside/head>`；`normalize_url` 去 fragment 并将末段 `index.html|htm|php` 归一为目录，防止 `/` 与 `/index.html` 重复入库。
+- **文件落盘与队列竞态修复**：`documents` 表新增 `source_url` 列（兼容老库）；网页副本按 URL sha256 前 24 位写入 `uploads/web/`，**先落盘再建行**，避免队列线程抢跑报「源文件不存在」；查重键改用 `normalize_url(source_url)`。
+- **上传类型扩展（`extractor.py`）**：纯标准库 `zipfile` + 正则实现 `.pptx`（按 slideN 序号提取 `<a:t>`）、`.xlsx`（回填 `sharedStrings.xml` 行列输出）、`.epub`（按 `container.xml → OPF spine` 顺序提取正文）。旧 `.doc`（OLE2 二进制）因零依赖红线暂不纳入。
+- **测试防呆**：新增 `scripts/run_e2e.sh`（一键上传脚本+素材 → 打印本地/远端 sha1 指纹防止跑旧版 → root 执行）与 `scripts/make_fixtures.py`（自动生成真实中文扫描件素材）。
 
 ### v0.2.0 OCR 架构决策
 - 飞牛本机无 OCR 能力：测试机无 tesseract/pdftotext/pdftoppm；飞牛 `ai_manager` gRPC socket 是 root-only，第三方包无权访问 → **必须走远端 OCR 服务**。
