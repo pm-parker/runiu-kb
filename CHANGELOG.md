@@ -49,6 +49,24 @@
 ### 测试
 - e2e_testbox 87/87（新增 §12 多用户 40 用例 + §12c MCP/CLI 权限工具）+ verify_install 15/15
 
+## v0.3.0 — 2026-12-22
+### 新增
+- **授权目录抓取闭环**：`crawler.py` 飞牛授权目录增量扫描（sha256 判重、越界防护、授权回收检测）+ 周期调度器；`/api/folders` 列出已授权目录，抓取源（`/api/sources`，支持递归/间隔/暂停）→ 扫描 → 自动解析入库
+- **memories / threads 模型**：记忆（fact/preference/note，供 AI 长期引用）与会话线程（多轮对话保存），`/api/memories`、`/api/threads[/:id/messages]`
+- `database.py` 新增 sources/memories/threads/message 共 22 个方法
+- MCP 15 工具（+reparse/sources/memories/threads）、CLI 新命令（folders/source-add/sources/source-scan/memory-add/memories/threads）、SKILL.md 同步
+- UI：抓取源视图（授权目录列表/建源/扫描/暂停）+ 记忆·会话视图
+
+### 修复
+- v0.1.0 遗留 bug：`collectionId` 缺省被当成 0 导致全库搜索/列表永远返回空（`_q_int` 支持 `default=None` 三态）
+- fd 泄漏：`threading.local` 每线程缓存 sqlite 连接 → 改单连接 + RLock + `check_same_thread=False`
+
+### 重构
+- `server.py` 路由拆分为 10 个 `_route_*` 子函数（`_api` 圈复杂度 115 → 正常），16 个新 API
+
+### 测试
+- e2e_testbox 49/49 PASS + verify_install 15/15（fnos-testbox）
+
 ## v0.2.0 — 2026-12-22
 ### 新增
 - **OCR**：远端 PaddleX 兼容 OCR 服务（`POST {base}/ocr/raw`，404 回退 `/ocr` JSON 协议）。
@@ -71,3 +89,18 @@
 - `scripts/verify_install.py` 红线回归 15/15（非 root/零端口/只写应用目录/FTS5/日志无 ERROR）
 - 测试素材 `tests/fixtures/scan.pdf|png`（NotoSansCJK 渲染「儒牛知识库 OCR 真机测试 2026」）
 - `scripts/as_appuser.py`：root 下以包用户身份跑 CLI/MCP（测试机 sudoers 不允许 root 再 sudo -u）
+
+## v0.1.1 — 2026-12-22
+### 新增
+- **语义检索**：远端 embedding 服务接入（`embed_base_url/embed_model/embed_api_key/embed_dim`），向量存 SQLite BLOB，`search.py` 关键词 FTS5 + 余弦相似度融合排序；设置页 embedding 模块 + 连通测试
+- **远端接入**：Bearer token 认证（`/api/tokens` 签发/吊销），飞牛网关用户头透传保留本地免鉴权；桌面入口图标
+- MCP server / CLI / Skill 同步 embedding 配置能力
+
+## v0.1.0 — 2026-12-22
+### 首个可用版本（MVP）
+- 纯标准库 Python 后端（无 pip 依赖）：`server.py` unix socket + 飞牛统一网关路由（零端口、非 root、只写应用目录）
+- `database.py` SQLite FTS5 全文检索，模型 collections / documents / chunks；上传 → 解析队列（并发 1）→ 分块 → 就绪
+- `extractor.py`：PDF（FlateDecode + Tj/TJ 文本流）、Word docx、纯文本/Markdown、HTML 网页
+- 单文件 SPA `ui/index.html`：概览 / 知识库 / 文档 / 检索（高亮）/ 设置
+- **MCP server**（stdio，6 工具：search/collections/list_documents/get_document/add_document）、**CLI**（`runiu-kb` health/search/collections/docs/get/add）、**SKILL.md** 供飞牛 AI 调用
+- `scripts/deploy.sh` 签名打包（fnpack RSA-SHA256）+ 应用中心安装/升级；`verify_install.py` 飞牛红线回归 15 项
