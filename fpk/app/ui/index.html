@@ -126,6 +126,10 @@ label.ck{display:flex;align-items:center;gap:8px;margin:10px 0 0;cursor:pointer;
 .metric .val{font-size:20px;font-weight:600;color:var(--text2);margin-top:2px;font-variant-numeric:tabular-nums}
 .metric .val.ok{color:var(--ok)}.metric .val.warn{color:var(--warn)}.metric .val.err{color:var(--danger)}.metric .val.off{color:var(--faint)}
 .metric .sub{font-size:11px;color:var(--muted);margin-top:1px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:640px){.grid2{grid-template-columns:1fr}}
+.kv{background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;min-width:0}.kv .k{font-size:11px;color:var(--muted);margin-bottom:2px}.kv .v{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runtimes{display:flex;flex-wrap:wrap;gap:4px}
+summary{list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▸ ";color:var(--muted)}details[open] summary::before{content:"▾ "}
 
 /* ===== 状态徽标（无 emoji，小方点 + 文字）===== */
 .badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;height:20px;padding:0 7px;border-radius:3px;border:1px solid transparent;white-space:nowrap;font-weight:500}
@@ -786,9 +790,10 @@ function renderResults(r, q) {
 }
 
 views.settings = async () => {
-  const [s, t] = await Promise.all([api("/settings"), api("/tokens")]);
+  const [s, t, ai] = await Promise.all([api("/settings"), api("/tokens"), api("/ai/deps").catch(() => null)]);
   return `<div class="view">
     ${topbar("设置")}
+    ${aiPanel(ai)}
     <div class="section"><div class="panel">
       <div class="ph">${ic("scan")}<h2>OCR 文字识别</h2><span class="desc">扫描版 PDF 与图片</span>${s.ocrEnabled ? '<span class="badge ready">已启用</span>' : '<span class="badge plain">未配置</span>'}</div>
       <div class="pb">
@@ -817,6 +822,52 @@ views.settings = async () => {
     </div></div>
   </div>`;
 };
+
+// ---------- AI 能力中心 ----------
+function aiPanel(ai) {
+  if (!ai) return '';
+  const d = ai.device || {}, rec = ai.recommend || {}, route = rec.route || {}, cpu = d.cpu || {};
+  const isArm = d.arch && d.arch !== "x86_64";
+  const tierTxt = {nvidia: "NVIDIA GPU", amd: "AMD GPU (ROCm)", intel: "Intel 核显 (OpenVINO)", cpu: "CPU"}[d.tier] || d.tier || "未知";
+  const ocrTxt = {paddle_json: "本地 PaddleOCR-json（CPU）", tesseract: "系统 Tesseract", remote: "远端 OCR 服务", ai_engine: "飞牛 AI 引擎", openvino: "OpenVINO"}[route.ocr] || route.ocr || "—";
+  const embedTxt = {ai_engine: "飞牛 AI 引擎", openvino: "OpenVINO", remote: "远端 embedding 服务"}[route.embed] || route.embed || "—";
+  const pkgs = (ai.packages || []).map(p => {
+    const ok = p.ok, compat = p.compatible !== false, sys = p.kind === "system";
+    let stateBadge, action;
+    if (ok) { stateBadge = '<span class="badge ready">已就绪</span>'; action = ghost("", "测试", `onclick="testOcr('${p.name}')"`) + danger("", "卸载", `onclick="uninstallDep('${p.name}')"`); }
+    else if (!compat) { stateBadge = '<span class="badge plain">不适用</span>'; action = `<span class="muted" style="font-size:12px">${esc(p.reason || "")}</span>`; }
+    else if (sys) { stateBadge = '<span class="badge plain">未安装</span>'; action = p.appcenter_pkg ? btn("download", "前往应用中心", `onclick="openAppcenter('${p.appcenter_pkg}')"`) : `<span class="muted" style="font-size:12px">需从应用中心安装</span>`; }
+    else { stateBadge = '<span class="badge plain">未安装</span>'; action = btn("download", `安装（${esc(p.size_hint || "")}）`, `onclick="installDep('${p.name}')"`); }
+    return `<div class="item" style="min-height:44px"><div class="grow"><div class="name">${esc(p.label)} ${stateBadge}${p.version ? ` <span class="mono muted" style="font-size:11px">v${esc(p.version)}</span>` : ""}</div><div class="meta">${esc(p.desc || "")}</div>${!compat && p.reason ? `<div class="meta" style="color:var(--warn)">${esc(p.reason)}</div>` : ""}</div><div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">${action}</div></div>`;
+  }).join("") || '<div class="empty" style="padding:12px">无</div>';
+  const drivers = (ai.drivers || []).map(dr => `<div class="item" style="min-height:36px"><div class="grow"><div class="name" style="font-size:13px">${esc(dr.label)} ${dr.installed ? '<span class="badge ready">已装</span>' : '<span class="badge plain">未装</span>'}${dr.version ? ` <span class="mono muted" style="font-size:11px">${esc(dr.version)}</span>` : ""}</div>${dr.needs ? `<div class="meta">需要：${esc(dr.needs)}</div>` : ""}</div>${!dr.installed && dr.appcenter_pkg ? ghost("", "应用中心", `onclick="openAppcenter('${dr.appcenter_pkg}')"`) : ""}</div>`).join("") || '<div class="empty" style="padding:12px">无</div>';
+  const runtimes = Object.entries(ai.runtimes || {}).filter(([k, v]) => k !== "_raw").map(([k, v]) => `<span class="badge ${v ? "ready" : "plain"}" title="${esc(k)}">${esc({opencv: "OpenCV", onnxruntime: "onnxruntime", tesseract: "Tesseract", paddleocr_json: "PaddleOCR-json"}[k] || k)}</span>`).join("");
+  return `<div class="section"><div class="panel">
+    <div class="ph">${ic("cpu")}<h2>AI 能力中心</h2><span class="desc">按本机硬件推荐路线，一键安装用户态依赖</span>${isArm ? '<span class="badge plain">' + esc(d.arch) + '</span>' : ""}</div>
+    <div class="pb">
+      <div class="grid2" style="gap:10px;margin-bottom:12px">
+        <div class="kv"><div class="k">处理器</div><div class="v">${esc(cpu.model || "—")}<span class="muted"> · ${cpu.cores || "?"} 核</span></div></div>
+        <div class="kv"><div class="k">加速器</div><div class="v">${esc(tierTxt)}${d.virtualized ? '<span class="muted"> · 虚拟机</span>' : ""}${d.low_memory ? '<span class="muted"> · 低内存</span>' : ""}</div></div>
+        <div class="kv"><div class="k">平台</div><div class="v mono" style="font-size:12px">${esc(d.arch || "—")}${d.libc ? " · glibc " + esc(String(d.libc).replace(/^glibc\s*/, "")) : ""}${d.distro ? '<span class="muted"> · ' + esc(d.distro) + '</span>' : ""}</div></div>
+        <div class="kv"><div class="k">内存</div><div class="v">${d.mem_mb ? (d.mem_mb / 1024).toFixed(1) + " GB" : "—"}</div></div>
+      </div>
+      <div class="row" style="margin-bottom:6px"><span class="badge ${d.tier === "cpu" ? "plain" : "ready"}">路线 ${esc(tierTxt)}</span><span class="muted" style="font-size:12px">OCR → <b>${esc(ocrTxt)}</b>　向量化 → <b>${esc(embedTxt)}</b></span></div>
+      <div class="hint" style="margin-bottom:4px">${esc(rec.why || "")}</div>
+      ${(rec.notes || []).map(n => `<div class="hint">· ${esc(n)}</div>`).join("")}
+      <div class="runtimes" style="margin:8px 0 4px">${runtimes}</div>
+    </div>
+    <div class="sub"><span>本地 OCR 引擎</span></div>
+    <div class="list" style="padding:0 16px">${pkgs}</div>
+    <details style="padding:0 16px 12px"><summary class="muted" style="cursor:pointer;font-size:12px;padding:6px 0">GPU 驱动清单（${(ai.drivers || []).filter(x => x.installed).length}/${(ai.drivers || []).length} 已装）— 系统级依赖不自动安装，仅引导</summary><div class="list">${drivers}</div></details>
+  </div></div>`;
+}
+function openAppcenter(pkg) { if (!pkg) { toast("无应用中心包名", true); return; } toast("已复制应用中心深链：trim://appcenter/driver/" + pkg); try { navigator.clipboard.writeText("trim://appcenter/driver/" + pkg); } catch (e) {} }
+async function installDep(name) {
+  toast("开始下载安装，可能需要 1~3 分钟…");
+  try { const r = await api("/ai/deps/" + name, {method: "POST", body: {action: "install"}}); if (r.kind === "system") { toast(r.message || "请到应用中心安装"); return; } toast("安装完成" + (r.version ? " v" + r.version : "")); render(); }
+  catch (e) { toast("安装失败：" + e.message, true); }
+}
+async function uninstallDep(name) { try { await api("/ai/deps/" + name, {method: "POST", body: {action: "uninstall"}}); toast("已卸载"); render(); } catch (e) { toast(e.message, true); } }
 
 // ---------- 动作 ----------
 function go(view, collectionId) { state.view = view; if (collectionId !== undefined) state.collectionId = collectionId; render(); }
@@ -940,14 +991,17 @@ async function saveOcr() {
     toast("已保存"); render();
   } catch(e) { toast(e.message, true); }
 }
-async function testOcr() {
-  const st = document.getElementById("ocrStatus"); st.className = "status"; st.textContent = "测试中…";
+async function testOcr(engine) {
+  const st = document.getElementById("ocrStatus"); if (st) { st.className = "status"; st.textContent = "测试中…"; }
   try {
-    const r = await api("/ocr/test", {method:"POST"});
-    st.className = "status " + (r.ok ? "ok" : "err");
-    // pi-lens-ignore: no-inner-html-js, no-inner-html
-    st.innerHTML = r.ok ? "<span class='dot'></span>在线" + (r.model ? " · " + esc(r.model) : "") : "<span class='dot'></span>失败：" + esc(r.error || "");
-  } catch(e) { st.className = "status err"; st.textContent = "失败：" + e.message; }
+    const r = await api("/ai/ocr/test", {method:"POST", body: engine ? {engine} : {}});
+    if (st) {
+      st.className = "status " + (r.ok ? "ok" : "err");
+      // pi-lens-ignore: no-inner-html-js, no-inner-html
+      st.innerHTML = r.ok ? "<span class='dot'></span>在线" + (r.engine ? " · " + esc(r.engine) : "") + (r.latency_ms ? " · " + r.latency_ms + "ms" : "") + (r.sample ? " · 识别：" + esc(r.sample) : "") : "<span class='dot'></span>失败：" + esc(r.error || "");
+    }
+    if (engine) { toast(r.ok ? (r.engine || "引擎") + " 可用" + (r.latency_ms ? " · " + r.latency_ms + "ms" : "") + (r.note ? "（" + r.note + "）" : "") : "测试失败：" + (r.error || ""), !r.ok); if (r.ok) render(); }
+  } catch(e) { if (st) { st.className = "status err"; st.textContent = "失败：" + e.message; } if (engine) toast(e.message, true); }
 }
 async function reparseDoc(id, name) {
   try { await api("/documents/" + id + "/reparse", {method:"POST"}); toast("已重新入队：" + name); render(); }

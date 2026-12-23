@@ -129,3 +129,16 @@ if [ "$INSTALLED" = "yes" ]; then
 else
   ssh -o BatchMode=yes "$TGT" "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=\$(cat) python3 install-fpk.py ~/$NAME-$VER.fpk 2>&1 | tail -30" <<< "$FNOS_PASSWORD"
 fi
+
+# 硬校验：磁盘文件必须真的换新（API installed 列表可能假成功：显示新版本但文件未变）
+# 校验：本地 server.py 与远端 md5 一致；不符 → exit 1
+sleep 4
+APP_DIR=/vol1/@appcenter/runiu-kb
+REMOTE_MD5="$(ssh -o BatchMode=yes "$TGT" "md5sum $APP_DIR/server.py 2>/dev/null | cut -d' ' -f1")"
+LOCAL_MD5="$(md5sum "$ROOT/fpk/app/server.py" | cut -d' ' -f1)"
+echo "verify: remote md5=${REMOTE_MD5:-none} local md5=$LOCAL_MD5"
+if [ "$REMOTE_MD5" != "$LOCAL_MD5" ]; then
+  echo "DEPLOY FAILED: 远端 server.py 与本地不一致（升级静默失败，检查 update/info verification 输出）" >&2
+  exit 1
+fi
+echo "DEPLOY OK: $NAME $VER @ $TGT"

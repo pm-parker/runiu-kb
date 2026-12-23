@@ -40,20 +40,93 @@ DOWNLOAD_TIMEOUT = 600.0
 MAX_ARCHIVE_MB = 512
 WHITELIST_HOSTS = ("github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
 
-# 用户态包清单：name -> spec。sha256 为空表示清单未登记（拒绝安装，防止下载到被篡改包）。
+# 用户态包清单：name -> spec。
+# assets 按设备画像选：arch（normalized）/ libc_min / flavor（指令集下限，空=无）。
+# sha256 为空表示清单未登记（拒绝安装，防止下载到被篡改包）。
+GH = "https://github.com/hiroi-sora/PaddleOCR-json/releases/download/v1.4.1/"
 PACKAGES = {
     "paddleocr-json": {
         "label": "PaddleOCR-json (CPU)",
-        "desc": "onnxruntime/paddle CPU + PP-OCRv3 中英文模型，解压即用，约 124MB；单页约 1s",
+        "desc": "Paddle Inference CPU + PP-OCRv3 中英日韩俄模型，解压即用，约 124MB；单页约 1s。仅 x86-64（官方无 ARM 预编译）",
         "version": "1.4.1",
-        "url": "https://github.com/hiroi-sora/PaddleOCR-json/releases/download/v1.4.1/PaddleOCR-json_v1.4.1_debian_x64_glibc2.31.tar.xz",
-        "sha256": "92a8e5bfe668e1ddec161cd3525c90756cc4c7c608e451a7a2872eb9066d456b",
         "size_hint": "约 124 MB",
         "kind": "userland",
         "binary": "PaddleOCR-json",
         "test_lang": "ch",
+        "arches": ("x86_64",),
+        # 注意：官方只有 x86-64 包；ARM 设备走 tesseract/远端
+        "assets": [
+            {"id": "debian_x64_glibc2.31", "arch": "x86_64", "libc_min": (2, 31), "flavor": "",
+             "url": GH + "PaddleOCR-json_v1.4.1_debian_x64_glibc2.31.tar.xz",
+             "sha256": "92a8e5bfe668e1ddec161cd3525c90756cc4c7c608e451a7a2872eb9066d456b",
+             "note": "官方稳定版（Paddle Inference 2.3.2，无 AVX512 也有正常性能）"},
+        ],
+    },
+    # 系统包（不自动下载）：ARM 设备 / 无 PaddleOCR 预编译版的平台走这里，由应用中心安装
+    "tesseract": {
+        "label": "Tesseract OCR",
+        "desc": "系统级 OCR（x86-64 / ARM 均可），需应用中心安装；中文需 chi_sim 语言包。速度较慢但全平台可用",
+        "version": "",
+        "size_hint": "约 15 MB",
+        "kind": "system",
+        "binary": "tesseract",
+ "appcenter_pkg": "tesseract-ocr",
+        "test_lang": "chi_sim+eng",
+        "arches": ("x86_64", "aarch64", "armv7l", "armv8l", "riscv64"),
+        "assets": [],
     },
 }
+
+
+def _vcmp(a, b) -> int:
+    """比较两个版本元组，任一为空视为 -1。"""
+    if not a or not b:
+        return -1 if a else (1 if b else 0)
+    for x, y in zip(a, b):
+        if x != y:
+            return 1 if x > y else -1
+    return (len(a) > len(b)) - (len(a) < len(b))
+
+
+def pick_asset(name: str, profile: "dict | None") -> tuple:
+    """按设备画像选资产 -> (asset|None, reason)。reason 为空表示选中。"""
+    spec = PACKAGES.get(name)
+    if not spec:
+        return None, "未知依赖：%s" % name
+    assets = spec.get("assets") or []
+    if not assets:
+        if spec.get("kind") == "system":
+            return None, "系统包，需从应用中心安装（%s）" % spec.get("appcenter_pkg", spec.get("label", name))
+        # 兼容旧结构：单一 url/sha256
+        if spec.get("url"):
+            return {"url": spec["url"], "sha256": spec.get("sha256", ""), "id": "legacy"}, ""
+        return None, "该包未登记任何资产"
+    arch = (profile or {}).get("arch", "")
+    libc = (profile or {}).get("libc_version") or ()
+    flags = set((profile or {}).get("cpu_flags") or [])
+    # 1) 架构过滤
+    cand = [a for a in assets if a.get("arch") in ("", "any", arch)]
+    if not cand:
+        have = sorted({a.get("arch", "") for a in assets})
+        return None, "此设备为 %s，该包仅提供 %s 预编译版（官方无 ARM 计划）；建议改用 tesseract 或远端 OCR" % (
+            arch or "未知架构", "/".join(have))
+    # 2) glibc 下限
+    cand2 = []
+    for a in cand:
+        need = a.get("libc_min") or ()
+        if need and libc and _vcmp(libc, need) < 0:
+            continue
+        cand2.append(a)
+    if not cand2:
+        need = min((tuple(a.get("libc_min") or ()) for a in cand), key=lambda t: (len(t), t))
+        return None, "系统 glibc %s 低于要求 %s" % (".".join(map(str, libc)), ".".join(map(str, need)))
+    # 3) 指令集下限（flavor 如 'avx2'）
+    for a in cand2:
+        need = a.get("flavor") or ""
+        if need and need not in flags:
+            continue
+        return a, ""
+    return None, "CPU 不满足指令集要求（%s）" % "/".join(sorted({a.get("flavor") for a in cand2 if a.get("flavor")}))
 
 # 系统驱动 → 应用中心引导（包名来自飞牛应用中心「驱动」页，仅作展示与复制，不自动安装）
 DRIVER_GUIDE = {
@@ -188,7 +261,24 @@ def installed(name: str, data_dir: str = "") -> dict:
         info["ok"] = info["installed"] and bool(binp) and os.access(binp, os.X_OK)
     except OSError:
         info["ok"] = False
+    # 自愈：二进制在但状态文件丢（如旧版写状态失败）→ 视为已安装并补写
+    if binp and not info["installed"] and info["ok"] is False and _xok(binp):
+        try:
+            with open(sf, "w", encoding="utf-8") as f:
+                json.dump({"name": name, "version": spec.get("version", ""), "recovered": True,
+                           "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S")}, f, ensure_ascii=False)
+            info.update({"installed": True, "ok": True, "version": spec.get("version", ""), "recovered": True})
+        except OSError:
+            info["ok"] = True
     return info
+
+
+def _xok(path: str) -> bool:
+    """可执行？失败视为否。"""
+    try:
+        return os.access(path, os.X_OK)
+    except OSError:
+        return False
 
 
 def _find_binary(name: str, data_dir: str = "") -> str:
@@ -208,25 +298,37 @@ def _find_binary(name: str, data_dir: str = "") -> str:
 
 
 def install(name: str, data_dir: str = "", extra_hosts: tuple = (), progress: "dict | None" = None,
-            mirror_prefix: str = "") -> dict:
+            mirror_prefix: str = "", profile: "dict | None" = None) -> dict:
     """下载 → sha256 校验 → 解压到 ai/<name>/ → 落 .installed.json。返回 installed() 结果。
 
+    profile：设备画像（sysinfo.device_profile()），用于按架构/glibc/指令集选资产；None 则只用当前环境自检测。
     mirror_prefix：可选下载镜像前缀（如 https://ghproxy.net/），拼接在原始 URL 前；主机须在白名单。
-    所有失败（网络 / 校验 / 磁盘）统一抛 DepError，调用方只需处理这一种异常。"""
+    所有失败（网络 / 校验 / 磁盘 / 平台不匹配）统一抛 DepError，调用方只需处理这一种异常。"""
     try:
-        return _install_impl(name, data_dir, extra_hosts, progress, mirror_prefix)
+        if profile is None:
+            try:
+                from . import sysinfo  # type: ignore[no-redef]
+                profile = sysinfo.device_profile()
+            except Exception:  # noqa: BLE001
+                profile = {}
+        return _install_impl(name, data_dir, extra_hosts, progress, mirror_prefix, profile)
     except DepError:
         raise
-    except (OSError, tarfile.TarError, zipfile.BadZipFile, RuntimeError, ValueError) as e:
+    except (OSError, tarfile.TarError, zipfile.BadZipFile, RuntimeError, ValueError, KeyError, TypeError) as e:
         raise DepError("安装失败：%r" % e) from e
 
 
-def _install_impl(name: str, data_dir: str, extra_hosts: tuple, progress: "dict | None", mirror_prefix: str = "") -> dict:
+def _install_impl(name: str, data_dir: str, extra_hosts: tuple, progress: "dict | None", mirror_prefix: str = "",
+                  profile: "dict | None" = None) -> dict:
     spec = PACKAGES.get(name)
     if not spec:
         raise DepError("未知依赖：%s" % name)
-    if not spec.get("sha256"):
-        raise DepError("该包尚未登记 sha256，暂不能自动安装；请到 %s 手动下载后放入 %s" % (spec["url"], pkg_dir(name, data_dir)))
+    # 按设备画像选资产；不匹配时给出具体原因（架构/glibc/指令集）
+    asset, why = pick_asset(name, profile)
+    if not asset:
+        raise DepError("该包不适用于当前设备：%s" % why)
+    if not asset.get("sha256"):
+        raise DepError("该包尚未登记 sha256，暂不能自动安装；请到 %s 手动下载后放入 %s" % (asset.get("url", ""), pkg_dir(name, data_dir)))
     d = pkg_dir(name, data_dir)
     try:
         os.makedirs(d, exist_ok=True)
@@ -235,8 +337,8 @@ def _install_impl(name: str, data_dir: str, extra_hosts: tuple, progress: "dict 
     archive = os.path.join(d, "download.tmp")
     if progress is not None:
         progress["stage"] = "downloading"
-    url = (mirror_prefix.rstrip("/") + "/" + spec["url"]) if mirror_prefix else spec["url"]
-    _download(url, archive, spec["sha256"], extra_hosts)
+    url = (mirror_prefix.rstrip("/") + "/" + asset["url"]) if mirror_prefix else asset["url"]
+    _download(url, archive, asset["sha256"], extra_hosts)
     if progress is not None:
         progress["stage"] = "extracting"
     # 解压到临时目录再原子替换，避免半成品
@@ -267,9 +369,11 @@ def _install_impl(name: str, data_dir: str, extra_hosts: tuple, progress: "dict 
         raise
     try:
         with open(_state_file(name, data_dir), "w", encoding="utf-8") as f:
-            json.dump({"name": name, "version": spec["version"], "url": spec["url"], "sha256": spec["sha256"],
+            json.dump({"name": name, "version": spec["version"], "asset": asset.get("id", ""),
+                       "url": asset["url"], "sha256": asset["sha256"],
+                       "arch": (profile or {}).get("arch", ""), "libc": list((profile or {}).get("libc_version") or []),
                        "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S")}, f, ensure_ascii=False)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         raise DepError("无法写入安装状态：%r" % e) from e
     return installed(name, data_dir)
 
@@ -282,11 +386,27 @@ def uninstall(name: str, data_dir: str = "") -> dict:
         raise DepError("卸载失败：%r" % e) from e
 
 
-def status(data_dir: str = "") -> list:
-    """全部用户态包状态。"""
-    return [dict(installed(n, data_dir), name=n, label=s["label"], desc=s["desc"], size_hint=s["size_hint"],
-                 sha256_registered=bool(s.get("sha256")), version_available=s["version"])
-            for n, s in PACKAGES.items()]
+def status(data_dir: str = "", profile: "dict | None" = None) -> list:
+    """全部用户态包状态（含当前设备兼容性 compatible/reason）。"""
+    out = []
+    for n, s in PACKAGES.items():
+        item = dict(installed(n, data_dir), name=n, label=s["label"], desc=s["desc"], size_hint=s["size_hint"],
+                    sha256_registered=bool(s.get("sha256")) or any(a.get("sha256") for a in s.get("assets", [])),
+                    version_available=s["version"])
+        asset, why = pick_asset(n, profile)
+        item["compatible"] = bool(asset) or s.get("kind") == "system" and _arch_ok(s, profile)
+        item["reason"] = "" if item["compatible"] else why
+        item["asset"] = asset.get("id", "") if asset else ""
+        item["kind"] = s.get("kind", "userland")
+        item["appcenter_pkg"] = s.get("appcenter_pkg", "")
+        out.append(item)
+    return out
+
+
+def _arch_ok(spec: dict, profile: "dict | None") -> bool:
+    arches = spec.get("arches") or ()
+    arch = (profile or {}).get("arch", "")
+    return (not arches) or (not arch) or (arch in arches)
 
 
 # ------------------------------------------------------------------ 镜像配置（存 settings）
@@ -305,14 +425,16 @@ def mirror_prefix_from_settings(get_setting) -> str:
 
 
 # ------------------------------------------------------------------ 本地运行时探测
-def local_runtimes() -> dict:
-    """)-> {paddleocr_json: {found, binary}, tesseract: {found, binary}, opencv: bool}"""
+def local_runtimes(data_dir: str = "") -> dict:
+    """-> {paddleocr_json: {found, binary}, tesseract: {found, binary}, opencv: bool}
+
+    data_dir 必须与 status()/provider 用同一个，否则跨数据目录误报。
+    """
     out = {"paddleocr_json": {"found": False, "binary": ""}, "tesseract": {"found": False, "binary": "tesseract"}, "opencv": False}
-    for dd in (DEFAULT_DATA_DIR,):
-        for n in PACKAGES:
-            b = _find_binary(n, dd)
-            if b:
-                out["paddleocr_json"] = {"found": True, "binary": b}
+    for n in PACKAGES:
+        b = _find_binary(n, data_dir)
+        if b:
+            out[n.replace("-", "_")] = {"found": True, "binary": b}
     out["tesseract"]["found"] = bool(shutil.which("tesseract"))
     try:
         import ctypes.util

@@ -1,5 +1,24 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.7.0 — 2026-12-23
+### 新增：全设备兼容（不针对单一机型，覆盖各类飞牛设备）
+- **兼容矩阵** `ai_deps.PACKAGES[*].assets[]`：按 `arch × glibc × 内存` 选资产；当前 paddleocr-json 两资产（glibc≥2.31 x86_64 124MB / glibc≥2.27 x86_64 186MB），ARM/RISC-V 明确不兼容并给原因（上游无 arm64 预编译，issue #689）
+- **tesseract 系统包**入矩阵（kind=system）：x86_64/ARM 均可用，不自动下载，返回飞牛应用中心深链 `trim://appcenter/driver/tesseract-ocr` + 安装指引（中文需 chi_sim 语言包）
+- **设备画像扩展** `sysinfo.device_profile()`：arch 归一（x86_64/arm64/armv7/riscv64/loongarch64）、glibc 版本（`os.confstr`）、发行版（/etc/os-release）、虚拟化/容器检测、低内存标记（<2GB）
+- **路线分流** `recommend(profile)`：①NVIDIA CUDA 可达 → GPU 路线 ②`/dev/dri` render 可达 → AMD/Intel GPU 路线 ③硬件在但权限被阻塞（包用户不在 render/kfd 组）→ 如实报告「硬件存在但被阻塞」 ④纯 CPU → AVX2/AVX512 检测选 paddle_json 或 tesseract ⑤老 glibc/RISC-V → tesseract/远端 ⑥低内存 → 提示远端
+- **单包状态** `GET /api/ai/deps/<name>`：installed/compatible/reason/kind/appcenter_pkg/asset
+- **自愈**：安装状态文件丢失但二进制在 → 自动补写恢复，不再误报未安装
+- **本地引擎探测** `local_runtimes(data_dir)` 修正跨数据目录误报
+- 设置页 AI 面板补全（v0.6.0 遗漏）：设备卡/路线推荐/本地 OCR 引擎安装卡（含 ARM 说明）/驱动清单折叠/兼容原因展示
+### 修复
+- **deploy.sh 静默失败**：upgrade API 返回新版本号但磁盘文件未换（update/info `verification=invalid/certificate_rejected` 被飞牛拒绝）也报成功 → 部署后强制校验远端 server.py md5 与本地一致，不符 exit 1
+- `_install_impl` 写状态文件引用已迁移的 `spec["url"]` → KeyError 500（解压已完成但状态丢失）；并入 asset 字段 + 外层 except 兼容
+- OCR「测试」按钮走完整 provider 链（远端/本地引擎），返回真实延迟与识别样本；`openAppcenter` 复制深链
+### 验证
+- 测试机（3.9GB VM，virtio GPU 不可达）E2E **128/128**：兼容矩阵判定、真实下载安装（sha256）、本地 OCR 真实识别、扫描件入库+检索、系统包深链、UI 门禁
+- 正式机（94GB 裸机，Radeon 780M 存在但 runiu-kb 不在 render 组）实测：`tier=cpu` + 路线文案如实说明阻塞原因——「硬件存在但被阻塞」场景实证；红线 15/15
+- 6 场景矩阵单测全通：本机/ARM 有 tess/ARM 无 tess/老 glibc/RISC-V/NVIDIA
+
 ## v0.6.0 — 2026-12-23
 ### 新增：AI 能力中心（设备感知推荐 + 驱动/依赖安装入口 + 本地 CPU OCR）
 - **设备感知** `fpk/app/sysinfo.py`：纯标准库采集 CPU（型号/核数/AVX2/AVX512）、内存、GPU（`/dev/dri` `/dev/kfd` `/dev/nvidia*` 可达性）、飞牛 AI 引擎与驱动包已装清单、OpenCV 运行时；输出 `device_profile` + 分级 `tier`（nvidia/amd/intel/cpu）

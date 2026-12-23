@@ -337,20 +337,28 @@ def ai_device():
     return {"profile": p, "recommend": sysinfo.recommend(p)}
 
 
-def _driver_list():
-    """/api/ai/deps 的 drivers：设备画像 catalog + 应用中心引导。"""
-    prof = sysinfo.device_profile()
+def _driver_list(profile=None):
+    """/api/ai/deps 的 drivers：设备画像 catalog + 应用中心引导（系统级，不自动安装）。"""
+    if profile is None:
+        profile = sysinfo.device_profile()
     out = []
-    for d in prof.get("driver_catalog", []):
+    for d in profile.get("driver_catalog", []):
         g = ai_deps.DRIVER_GUIDE.get(d["id"], {})
+        pkg = d.get("appcenter_pkg") or g.get("appcenter", "")
         out.append({"id": d["id"], "label": d["label"], "installed": d["installed"], "version": d.get("version", ""),
-                    "packages": d.get("packages", []), "appcenter": g.get("appcenter", ""), "needs": g.get("needs", "")})
+                    "packages": d.get("packages", []), "appcenter": pkg, "appcenter_pkg": pkg,
+                    "deep_link": ("trim://appcenter/driver/%s" % pkg) if pkg else "",
+                    "needs": g.get("needs", "")})
     return out
 
 
-def ai_deps_status():
-    return {"packages": ai_deps.status(DATA_DIR), "runtimes": ai_deps.local_runtimes(),
-            "providers": ai_deps.providers_status(_db.get_setting, DATA_DIR), "drivers": _driver_list()}
+def ai_deps_status(profile=None):
+    if profile is None:
+        profile = sysinfo.device_profile()
+    return {"packages": ai_deps.status(DATA_DIR, profile), "runtimes": ai_deps.local_runtimes(DATA_DIR),
+            "providers": ai_deps.providers_status(_db.get_setting, DATA_DIR), "drivers": _driver_list(profile),
+            "device": {k: profile.get(k) for k in ("arch", "libc", "distro", "mem_mb", "tier", "virtualized", "low_memory", "cpu")},
+            "recommend": sysinfo.recommend(profile)}
 
 
 # ------------------------------------------------------------------ v0.3.0 sources（授权目录抓取）
@@ -1104,18 +1112,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": "引擎 %s 未就绪（未配置或未安装）" % (name or "自动")})
             return self._json(p.test())
         if r1 == "deps":
+            prof = sysinfo.device_profile()
             if not r2 and method == "GET":
-                return self._json(ai_deps_status())
+                return self._json(ai_deps_status(prof))
             if r2 and r2 not in ai_deps.PACKAGES:
                 raise ApiError("DEP_NOT_FOUND", "未知依赖：%s" % r2, 404)
             if r2 and method == "GET":
-                return self._json(ai_deps.installed(r2, DATA_DIR))
+                out = ai_deps.installed(r2, DATA_DIR)
+                asset, why = ai_deps.pick_asset(r2, prof)
+                out.update({"compatible": bool(asset) or ai_deps.PACKAGES[r2].get("kind") == "system",
+                            "reason": why, "kind": ai_deps.PACKAGES[r2].get("kind", "userland"),
+                            "appcenter_pkg": ai_deps.PACKAGES[r2].get("appcenter_pkg", "")})
+                return self._json(out)
             if r2 and method == "POST" and body.get("action") in ("install", "uninstall"):
                 self._ai_admin_guard()
                 try:
+                    spec = ai_deps.PACKAGES[r2]
+                    if spec.get("kind") == "system":
+                        # 系统包不自动装：返回应用中心深链，由用户确认安装
+                        pkg = spec.get("appcenter_pkg", "")
+                        return self._json({"installed": ai_deps.installed(r2, DATA_DIR)["ok"], "kind": "system",
+                                            "appcenter_pkg": pkg, "deep_link": "trim://appcenter/driver/%s" % pkg if pkg else "",
+                                            "message": "系统包需从应用中心安装：%s" % spec.get("label", r2)})
                     if body["action"] == "install":
                         out = ai_deps.install(r2, DATA_DIR, ai_deps.extra_hosts_from_settings(_db.get_setting),
-                                              mirror_prefix=ai_deps.mirror_prefix_from_settings(_db.get_setting))
+                                              mirror_prefix=ai_deps.mirror_prefix_from_settings(_db.get_setting),
+                                              profile=prof)
                         return self._json(out)
                     return self._json(ai_deps.uninstall(r2, DATA_DIR))
                 except ai_deps.DepError as e:
