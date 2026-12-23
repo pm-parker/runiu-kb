@@ -28,7 +28,7 @@ APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.7.0"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.8.0"}
 
 TOOLS = [
     {
@@ -145,6 +145,7 @@ TOOLS = [
                 "label": {"type": "string", "description": "标签（可选）"},
                 "intervalSec": {"type": "integer", "description": "扫描间隔秒，默认 0（仅手动）"},
                 "recursive": {"type": "boolean", "description": "folder：递归子目录，默认 true"},
+                "excludeGlob": {"type": "string", "description": "排除模式，逗号分隔（folder 匹配相对路径/文件名；web 匹配整条 URL）"},
             },
             "required": ["collectionId"],
         },
@@ -263,7 +264,8 @@ def _tool_sources(db: Database, name: str, args: dict):
         except ImportError:
             pass
         sid = db.create_source(cid, path, str(args.get("label") or ""),
-                               int(args.get("intervalSec") or 0), int(bool(args.get("recursive", True))))
+                               int(args.get("intervalSec") or 0), int(bool(args.get("recursive", True))),
+                               exclude_glob=str(args.get("excludeGlob") or ""))
         return db.get_source(sid)
     # kb.scan_source
     sid = int(args["sourceId"])
@@ -401,7 +403,7 @@ def _handle_tool(db: Database, name: str, args: dict):
         return searchmod.search(db, args["query"],
                                 collection_id=int(args["collectionId"]) if args.get("collectionId") else None,
                                 limit=int(args.get("limit", 20)),
-                                semantic=bool(args.get("semantic", True)))
+                                semantic=bool(args.get("semantic", True)), uid=-1)
     if name == "kb.add_document":
         cid = int(args["collectionId"])
         if not db.get_collection(cid):
@@ -410,7 +412,10 @@ def _handle_tool(db: Database, name: str, args: dict):
             return _mcp_add_url_doc(db, cid, args)
         if not args.get("filename") or not args.get("content"):
             return {"error": "必须传 filename+content 或 url"}
-        data = base64.b64decode(args["content"])
+        try:
+            data = base64.b64decode(args["content"], validate=True)
+        except Exception:  # noqa: BLE001 — 非法 base64 输入
+            return {"error": "content 不是合法的 base64"}
         sha = hashlib_sha256(data)
         # 幂等
         for d in db.list_documents(collection_id=cid, limit=1000):
@@ -419,11 +424,18 @@ def _handle_tool(db: Database, name: str, args: dict):
         doc_id = db.create_document(cid, args["filename"], args.get("contentType") or "", len(data), sha)
         # 存文件到 uploads/
         updir = os.path.join(DATA_DIR, "uploads")
-        os.makedirs(updir, exist_ok=True)
-        prefix = sha[:12]
-        path = os.path.join(updir, "%s_%s" % (prefix, os.path.basename(args["filename"])))
-        with open(path, "wb") as f:
-            f.write(data)
+        try:
+            os.makedirs(updir, exist_ok=True)
+            prefix = sha[:12]
+            path = os.path.join(updir, "%s_%s" % (prefix, os.path.basename(args["filename"])))
+            # 纵深防御：filename 来自远端 MCP 输入，确保不跳出 uploads/
+            if os.path.realpath(path).startswith(os.path.realpath(updir) + os.sep) is False:
+                return {"error": "文件名非法", "documentId": doc_id}
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            db.set_document_status(doc_id, "failed", error="写入文件失败: %s" % e)
+            return {"error": "写入文件失败: %s" % e, "documentId": doc_id}
         db.set_document_status(doc_id, "queued")
         return db.get_document(doc_id)
     if name == "kb.reparse":

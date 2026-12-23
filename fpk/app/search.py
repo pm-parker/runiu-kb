@@ -19,25 +19,29 @@ def _group_by_doc(rows: list) -> dict:
     return out
 
 
-def search(db, query: str, collection_id=None, limit: int = 20, semantic: bool = True) -> dict:
+def search(db, query: str, collection_id=None, limit: int = 20, semantic: bool = True,
+           parsed: "dict | None" = None, uid: int = 0) -> dict:
     """返回 {items: [{documentId, filename, collectionId, hits: [{chunkId, seq, text, score, source}]}], total}。
 
     source: 'fts' | 'semantic' | 'both'
+    parsed: query_parser.parse(query) 结果（None 时内部解析），支持 Qsirch 式运算符。
     """
-    query = (query or "").strip()
-    if not query:
+    import query_parser as _qp
+    p = parsed if parsed is not None else _qp.parse(query)
+    query = (p.get("raw") or "").strip()
+    if not query and not p["fts"] and not p["filters"] and not p["excluded"]:
         return {"items": [], "total": 0}
 
-    # ---- FTS5 路 ----
-    fts_rows = db.fts_search(query, collection_id=collection_id, limit=limit * 3)
+    # ---- FTS5 路（关键词 + 过滤 + 排除） ----
+    fts_rows = db.fts_search(query, collection_id=collection_id, limit=limit * 3, parsed=p)
     fts_by_doc = _group_by_doc(fts_rows)
 
-    # ---- 语义路 ----
+    # ---- 语义路（有检索词才跑；纯过滤查询无语义意义） ----
     sem_by_doc = {}
-    sem_available = semantic and configured(db.get_setting)
+    sem_available = semantic and configured(db.get_setting) and bool(p["words"])
     if sem_available:
         try:
-            qvec = embed_one(query, db.get_setting)
+            qvec = embed_one(" ".join(p["words"]), db.get_setting)
             # 对所有有 embedding 的 chunk 算相似度（小规模够用；大规模后续加向量索引）
             rows = db._conn().execute(
                 "SELECT id, document_id, seq, text, embedding FROM document_chunks WHERE embedding IS NOT NULL"
@@ -94,6 +98,6 @@ def search(db, query: str, collection_id=None, limit: int = 20, semantic: bool =
     for it in items:
         it.pop("_rank", None)
 
-    db.log_search(query, collection_id, len(items))
+    db.log_search(query, collection_id, len(items), uid=uid)
     return {"items": items, "total": len(items), "semantic": sem_available,
             "mode": "semantic+fts" if (semantic and sem_available) else "fts"}

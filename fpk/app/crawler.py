@@ -13,6 +13,7 @@
   - 库里有、盘上没了 → 保留文档（用户可在 UI 删），避免误删；只计数上报
 """
 import datetime
+import fnmatch
 import hashlib
 import os
 import threading
@@ -117,7 +118,7 @@ def scan_source(db, src: dict, kick=None) -> dict:
     """扫描一个抓取源。返回 {added, updated, skipped, missing, unsupported, denied, error}。
     越界防护：src.path 必须在当前授权根之内，否则报 denied（授权被回收）。"""
     root = src["path"].rstrip("/") or "/"
-    stat = {"added": 0, "updated": 0, "skipped": 0, "missing": 0, "unsupported": 0, "denied": 0, "error": ""}
+    stat = {"added": 0, "updated": 0, "skipped": 0, "missing": 0, "unsupported": 0, "denied": 0, "excluded": 0, "error": ""}
     if root not in authorized_roots() and not any(is_under(root, r) for r in authorized_roots()):
         stat["denied"] = 1
         stat["error"] = "目录未授权给儒牛知识库（或授权已回收），请在文件管理里重新授权"
@@ -130,6 +131,7 @@ def scan_source(db, src: dict, kick=None) -> dict:
         return stat
     existing = {d["source_path"]: d for d in db.folder_documents(src["collection_id"])
                 if is_under(d["source_path"], root)}
+    excl = [p.strip() for p in (src.get("exclude_glob") or "").replace(",", "\n").split("\n") if p.strip()]
     seen = set()
     count = 0
     try:
@@ -137,6 +139,9 @@ def scan_source(db, src: dict, kick=None) -> dict:
             seen.add(path)
             count += 1
             ext = os.path.splitext(path)[1].lower()
+            if excl and _excluded(os.path.relpath(path, root), os.path.basename(path), excl):
+                stat["excluded"] += 1
+                continue
             if ext not in SUPPORTED_EXT:
                 stat["unsupported"] += 1
                 continue
@@ -182,6 +187,14 @@ def scan_source(db, src: dict, kick=None) -> dict:
     if kick and (stat["added"] or stat["updated"]):
         kick()
     return stat
+
+
+def _excluded(rel: str, name: str, patterns: list) -> bool:
+    """排除模式（fnmatch）：同时匹配相对路径与文件名，任一命中即排除。"""
+    for pat in patterns:
+        if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
+            return True
+    return False
 
 
 def _walk(root: str, recursive: bool):

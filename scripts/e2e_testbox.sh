@@ -21,6 +21,29 @@ j(){ python3 -c "import json,sys; d=json.load(sys.stdin); $1"; }
 P=0; F=0
 ok(){ echo "  ✓ $1"; P=$((P+1)); }; ng(){ echo "  ✗ $1"; F=$((F+1)); }
 chk(){ if [ "$2" = "$3" ]; then ok "$1 ($2)"; else ng "$1 期望=$3 实际=$2"; fi; }
+# 锚定一个真实存在的收集（旧库自增序列不一定从 1 开始，硬编码 id=1 会 FK 失败）
+EXC=$($C "http://x/api/collections?limit=1" -H "$H" </dev/null | j "print((d.get('items') or [{}])[0].get('id',''))")
+[ -z "$EXC" ] && EXC=$($C -X POST http://x/api/collections -H "$H" -H "$J" -d '{"name":"e2e-fk-anchor"}' </dev/null | j "print(d.get('id',''))")
+echo "  锚定 collection id=$EXC"
+# server 进程实际授权根（TRIM_DATA_ACCESSIBLE_PATHS 随部署变化，不能硬编码）
+# 且需通过 trimacl 校验：授权根不能含针对包用户的 deny 规则（用户可在文件管理器里单独设 deny，属合法配置，此时跳过文件夹用例）
+SRVPID=$(pgrep -f 'appcenter/runiu-kb/server.py' | head -1)
+APPUSER=$(stat -c %U /proc/$SRVPID 2>/dev/null)
+# 授权根候选：只认 server 进程 env 里声明的授权路径（server 建源强制路径必须在清单内，
+# 非清单路径即使包用户可读也会被拒——这是正确的产品行为，E2E 不能绕）
+# 且需包用户真能读（用户可能在文件管理器里对授权目录单独设 deny，属合法配置，此时跳过文件夹用例）
+RAW_AUTH=$(tr '\0' '\n' < /proc/$SRVPID/environ 2>/dev/null | sed -n 's/^TRIM_DATA_ACCESSIBLE_PATHS=//p')
+AUTH1=""; HAS_AUTH=0
+for CAND in $(echo "${RAW_AUTH:-}" | tr ':' ' '); do
+  [ -n "$CAND" ] && [ -d "$CAND" ] || continue
+  CAND=${CAND%/}/
+  if runuser -u "${APPUSER:-runiu-kb}" -- python3 -c "import os,sys;
+try: os.listdir(sys.argv[1]); sys.exit(0)
+except Exception: sys.exit(1)" "$CAND" 2>/dev/null; then
+    AUTH1="$CAND"; HAS_AUTH=1; break
+  fi
+done
+echo "  授权根=${AUTH1:-（无可用）}  文件夹用例适用=$HAS_AUTH（授权清单内目录需包用户可读，deny 则跳过）"
 
 echo "## 1. 健康与版本"
 $C http://x/api/health </dev/null | j "print('  health', d['status'], d['version'])"
@@ -43,13 +66,13 @@ for f in scan.pdf scan.png; do [ -s /tmp/kbfix/$f ] || { ng "缺测试素材 $f"
 TS=$(date +%s); printf '\n%% e2e-%s\n' "$TS" >> /tmp/kbfix/scan.pdf; printf 'e2e-%s' "$TS" >> /tmp/kbfix/scan.png
 echo "  素材 scan.pdf=$(stat -c%s /tmp/kbfix/scan.pdf)B scan.png=$(stat -c%s /tmp/kbfix/scan.png)B"
 echo "## 5. 上传扫描版 PDF → 期望走 OCR 分支"
-R=$($C -X POST "http://x/api/documents?collectionId=1" -H "$H" -F "file=@/tmp/kbfix/scan.pdf" </dev/null); echo "  上传响应: ${R:0:160}"; DID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$DID"
+R=$($C -X POST "http://x/api/documents?collectionId=$EXC" -H "$H" -F "file=@/tmp/kbfix/scan.pdf" </dev/null); echo "  上传响应: ${R:0:160}"; DID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$DID"
 sleep 6
 $C http://x/api/documents/$DID -H "$H" </dev/null | j "print('  doc', d['id'], d['status'], 'chunks', d['chunk_count'], 'note', repr(d['note']), 'err', repr(d['error'])[:80])"
 ST=$($C http://x/api/documents/$DID -H "$H" </dev/null | j "print(d['status'])")
 chk "扫描版 PDF 状态" "$ST" "ready"
 echo "## 6. 上传 PNG 图片 → 期望 OCR 入库"
-R=$($C -X POST "http://x/api/documents?collectionId=1" -H "$H" -F "file=@/tmp/kbfix/scan.png" </dev/null); echo "  上传响应: ${R:0:160}"; PID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$PID"
+R=$($C -X POST "http://x/api/documents?collectionId=$EXC" -H "$H" -F "file=@/tmp/kbfix/scan.png" </dev/null); echo "  上传响应: ${R:0:160}"; PID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$PID"
 sleep 5
 $C http://x/api/documents/$PID -H "$H" </dev/null | j "print('  doc', d['id'], d['status'], 'chunks', d['chunk_count'], 'note', repr(d['note']), 'ctype', d['content_type'])"
 ST=$($C http://x/api/documents/$PID -H "$H" </dev/null | j "print(d['status'])")
@@ -59,7 +82,7 @@ CODE=$($C -X POST http://x/api/documents/$PID/reparse -H "$H" -o /dev/null -w '%
 sleep 4
 ST=$($C http://x/api/documents/$PID -H "$H" </dev/null | j "print(d['status'])"); chk "reparse 后状态" "$ST" "ready"
 echo "## 8. 搜索命中 OCR 文本"
-$C "http://x/api/search?q=%E6%B5%8B%E8%AF%95&collectionId=1" -H "$H" </dev/null | j "assert d.get('total',0)>=1, d; print('  search total', d.get('total'), 'took', d.get('tookMs'), 'ms')" && ok "搜索命中 OCR 文本（collectionId=1）" || ng "搜索未命中 OCR 文本"
+$C "http://x/api/search?q=%E6%B5%8B%E8%AF%95&collectionId=$EXC" -H "$H" </dev/null | j "assert d.get('total',0)>=1, d; print('  search total', d.get('total'), 'took', d.get('tookMs'), 'ms')" && ok "搜索命中 OCR 文本（锚定库）" || ng "搜索未命中 OCR 文本"
 ST=$($C "http://x/api/search?q=%E6%B5%8B%E8%AF%95" -H "$H" </dev/null | j "print(d.get('total',0))"); [ "${ST:-0}" -ge 1 ] && ok "全库搜索（无 collectionId → 不限制）total=$ST" || ng "全库搜索返回 $ST（collectionId 缺省被当成 0）"
 ST=$($C "http://x/api/documents?limit=5" -H "$H" </dev/null | j "print(len(d.get('items',[])))"); [ "${ST:-0}" -ge 1 ] && ok "全库文档列表（无 collectionId）" || ng "全库文档列表为空"
 ST=$($C "http://x/api/documents?collectionId=99999" -H "$H" </dev/null | j "print(len(d.get('items',[])))"); [ "${ST:-1}" = 0 ] && ok "不存在的 collectionId 返回空列表" || ng "collectionId=99999 返回非空"
@@ -68,30 +91,38 @@ MCP=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"pr
 CLI=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py health </dev/null 2>&1); echo "$CLI" | grep -q '"status": "ok"' && ok "CLI health（以 runiu-kb 用户）" || ng "CLI health 异常: $(echo "$CLI" | grep -v "^  File|^    " | tail -3 | tr "\n" " ")"
 CLI2=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py search "测试" --limit 3 </dev/null 2>&1); echo "$CLI2" | j "assert d['total']>0, d; print('  total', d['total'])" >/dev/null 2>&1 && ok "CLI search 命中 OCR 文本（全库）" || ng "CLI search 异常: $(echo "$CLI2" | head -3 | tr '\n' ' ')"
 echo "## 10. 授权目录抓取源闭环"
-# 测试机已对本应用授权 /vol1/1000/kbtest；往里放一个新文件，期望增量扫描自动入库
-SRCROOT=/vol1/1000/perfset; mkdir -p $SRCROOT/e2e$$ 2>/dev/null
-if [ -d "$SRCROOT" ]; then
+# 授权根与锚定库已在脚本头部动态确定（AUTH1/EXC）
+SRCROOT=${AUTH1}perfset; mkdir -p $SRCROOT/e2e$$ 2>/dev/null
+if [ "$HAS_AUTH" = 1 ] && [ -d "$SRCROOT" ]; then
   printf '儒牛知识库授权目录抓取闭环验证 %s\n' "$(date +%s)" > $SRCROOT/e2e$$/crawl_$(date +%s).md
   FL=$(ls $SRCROOT/e2e$$/*.md | head -1); chown 1000:1000 $FL 2>/dev/null; chmod 644 $FL
   FOLDERS=$($C http://x/api/folders -H "$H" </dev/null)
   FDESC=$(echo "$FOLDERS" | j "print(d.get('available'), [r['path'] for r in d.get('roots',[])][:6])")
   echo "  folders: $FDESC"
-  R=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":1,\"path\":\"$SRCROOT\",\"label\":\"e2e-source\",\"intervalSec\":60}" </dev/null); echo "  建源响应: ${R:0:140}"
+  R=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$EXC,\"path\":\"$SRCROOT\",\"label\":\"e2e-source\",\"intervalSec\":60}" </dev/null); echo "  建源响应: ${R:0:140}"
   SID=$(echo "$R" | j "print(d.get('id') or d.get('source',{}).get('id',''))"); echo "  source id=$SID"
   if [ -n "$SID" ]; then
     ok "创建抓取源（授权目录 $SRCROOT）"
     R=$($C -X POST http://x/api/sources/$SID/scan -H "$H" </dev/null); echo "  扫描响应: ${R:0:140}"
-    NADD=$(echo "$R" | j "print(d['stat']['added'])" 2>/dev/null); echo "  added=$NADD"
+    # 新建子目录可能撞 ACL 未生效窗口（飞牛授权联动是后台异步的）——循环重试至多 30s
+    NADD=$(echo "$R" | j "print(d['stat']['added'])" 2>/dev/null)
+    RT=0
+    while [ "${NADD:-0}" = 0 ] 2>/dev/null && [ "$(echo "$R" | grep -c denied)" != 0 ] && [ $RT -lt 6 ]; do
+      RT=$((RT+1)); echo "  ACL 未生效，第 $RT 次重试（等 5s）..."; sleep 5
+      R=$($C -X POST http://x/api/sources/$SID/scan -H "$H" </dev/null)
+      NADD=$(echo "$R" | j "print(d['stat']['added'])" 2>/dev/null)
+    done
+    echo "  扫描响应: ${R:0:160}"; echo "  added=$NADD"
     [ "${NADD:-0}" -ge 1 ] 2>/dev/null && ok "增量扫描识别新文件（added=$NADD）" || ng "增量扫描未识别新文件: ${R:0:200}"
     sleep 7
     RD=$(python3 -c "import sqlite3; c=sqlite3.connect('file:/vol1/@appdata/runiu-kb/runiu-kb.db?mode=ro',uri=True); r=c.execute('select id,status,source_path from documents where source_path like ? order by id desc limit 1', ('%crawl_%',)).fetchone(); print(r[0] if r else '', r[1] if r else '')")
     RDOC=$(echo $RD | cut -d' ' -f1); RST=$(echo $RD | cut -d' ' -f2); echo "  抓取入库 doc=$RDOC status=$RST"
     [ "$RST" = ready ] && ok "抓取文档自动解析 ready" || ng "抓取文档状态异常: $RST"
-    ST=$($C "http://x/api/search?q=%E6%8E%88%E6%9D%83%E7%9B%AE%E5%BD%95%E6%8A%93%E5%8F%96&collectionId=1" -H "$H" </dev/null | j "print(d.get('total',0))"); [ "${ST:-0}" -ge 1 ] && ok "搜索命中抓取文档（total=$ST）" || ng "搜索未命中抓取文档"
+    ST=$($C "http://x/api/search?q=%E6%8E%88%E6%9D%83%E7%9B%AE%E5%BD%95%E6%8A%93%E5%8F%96&collectionId=$EXC" -H "$H" </dev/null | j "print(d.get('total',0))"); [ "${ST:-0}" -ge 1 ] && ok "搜索命中抓取文档（total=$ST）" || ng "搜索未命中抓取文档"
     # 二次扫描应全 skipped（sha 判重）
     R=$($C -X POST http://x/api/sources/$SID/scan -H "$H" </dev/null); echo "$R" | j "assert d['stat']['added']==0, d['stat']; print('  二次扫描 added', d['stat']['added'], 'skipped', d['stat']['skipped'])" && ok "二次扫描 sha 判重（added=0）" || ng "二次扫描重复入库"
     # 越界路径应被拒
-    R=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d '{"collectionId":1,"path":"/etc"}' </dev/null); echo "$R" | grep -q 'PATH_NOT_AUTHORIZED\|不在授权' && ok "越界路径被拒（/etc）" || ng "越界路径未被拒: ${R:0:100}"
+    R=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$EXC,\"path\":\"/etc\"}" </dev/null); echo "$R" | grep -q 'PATH_NOT_AUTHORIZED\|不在授权' && ok "越界路径被拒（/etc）" || ng "越界路径未被拒: ${R:0:100}"
     $C -X DELETE http://x/api/sources/$SID -H "$H" -o /dev/null; ok "删除抓取源"
     rm -rf $SRCROOT/e2e$$; $C -X DELETE http://x/api/documents/$RDOC -H "$H" -o /dev/null
   else
@@ -101,13 +132,13 @@ else
   echo "  跳过：$SRCROOT 不存在（测试机未授权该目录）"
 fi
 echo "## 11. memories / threads CRUD"
-R=$($C -X POST http://x/api/memories -H "$H" -H "$J" -d '{"content":"e2e测试记忆：用户偏好简洁中文","kind":"preference","collectionId":1}' </dev/null); MID=$(echo "$R" | j "print(d.get('id',''))"); echo "  memory id=$MID kind=$(echo "$R" | j "print(d.get('kind'))")"
+R=$($C -X POST http://x/api/memories -H "$H" -H "$J" -d "{\"content\":\"e2e测试记忆：用户偏好简洁中文\",\"kind\":\"preference\",\"collectionId\":$EXC}" </dev/null); MID=$(echo "$R" | j "print(d.get('id',''))"); echo "  memory id=$MID kind=$(echo "$R" | j "print(d.get('kind'))") (cid=$EXC)"
 [ -n "$MID" ] && ok "创建记忆" || ng "创建记忆失败: ${R:0:120}"
 $C http://x/api/memories -H "$H" </dev/null | j "assert any(m['id']==$MID for m in d['items']), 'miss'; print('  memories total', len(d['items']), '| kind filter', [m['id'] for m in d.get('items',[]) if m['kind']=='preference'][:3])" && ok "记忆列表含新建项" || ng "记忆列表异常"
 $C "http://x/api/memories?kind=preference" -H "$H" </dev/null | j "assert all(m['kind']=='preference' for m in d['items']), 'kind leak'; print('  kind=preference 过滤生效')" && ok "kind 过滤生效" || ng "kind 过滤失效"
 CODE=$($C -X PATCH http://x/api/memories/$MID -H "$H" -H "$J" -d '{"pinned":true}' -o /dev/null -w '%{http_code}' </dev/null); chk "PATCH memory pinned" "$CODE" "200"
 $C http://x/api/memories -H "$H" </dev/null | j "assert any(m['id']==$MID and m['pinned'] for m in d['items']), 'not pinned'; print('  pinned ok')" && ok "置顶生效" || ng "置顶未生效"
-R=$($C -X POST http://x/api/threads -H "$H" -H "$J" -d '{"title":"e2e-thread","collectionId":1}' </dev/null); TID=$(echo "$R" | j "print(d.get('id',''))"); echo "  thread id=$TID"
+R=$($C -X POST http://x/api/threads -H "$H" -H "$J" -d "{\"title\":\"e2e-thread\",\"collectionId\":$EXC}" </dev/null); TID=$(echo "$R" | j "print(d.get('id',''))"); echo "  thread id=$TID (cid=$EXC)"
 [ -n "$TID" ] && ok "创建会话" || ng "创建会话失败: ${R:0:120}"
 for m in 'user|帮我总结这份合同' 'assistant|要点：三份文档，总金额 100 万'; do
   $C -X POST http://x/api/threads/$TID/messages -H "$H" -H "$J" -d "{\"role\":\"${m%%|*}\",\"content\":\"${m#*|}\"}" -o /dev/null; done
@@ -137,7 +168,12 @@ NFD=$(ls -l /proc/$PID/fd 2>/dev/null | grep -c "runiu-kb.db"); echo "  server p
 [ "${NFD:-99}" -le 4 ] && ok "无 fd 泄漏（db fd ≤ 4，单连接）" || ng "fd 泄漏：db fd=$NFD（应单连接）"
 echo "## 12b. v0.4.0 多用户权限（模拟飞牛网关注入 X-Trim-Userid）"
 U1="X-Trim-Userid: 1001"; U2="X-Trim-Userid: 1002"; U3="X-Trim-Userid: 1003"
-$C http://x/api/collections -H "$U1" </dev/null | j "assert any(c['id']==1 for c in d['items']), d; print('  u1 sees shared ✓')" && ok "uid=1001 可见共享知识库" || ng "共享库对登录用户不可见"
+# 多用户段：锚定库可能不是 id=1（旧库自增序列已前进），动态取 u1 可见的第一个共享库 id
+U1="X-Trim-Userid: 1001"; U2="X-Trim-Userid: 1002"; U3="X-Trim-Userid: 1003"
+SHARED_ID=$($C http://x/api/collections -H "$U1" </dev/null | j "ids=[c['id'] for c in d.get('items',[])]; print(ids[0] if ids else '')")
+[ -z "$SHARED_ID" ] && SHARED_ID=$($C -X POST http://x/api/collections -H "$H" -H "$J" -d '{"name":"e2e-shared-anchor","visibility":"shared"}' </dev/null | j "print(d.get('id',''))")
+echo "  锚定共享库 id=$SHARED_ID"
+$C http://x/api/collections -H "$U1" </dev/null | j "assert any(c['id']==$SHARED_ID for c in d['items']), d; print('  u1 sees shared ✓')" && ok "uid=1001 可见共享知识库" || ng "共享库对登录用户不可见"
 PC=$($C -X POST http://x/api/collections -H "$U1" -H "$J" -d '{"name":"e2e-u1-private","visibility":"private"}' </dev/null | j "print(d['id'])"); echo "  private collection id=$PC"
 [ -n "$PC" ] && ok "uid=1001 创建私有库" || ng "创建私有库失败"
 $C http://x/api/collections -H "$U2" </dev/null | j "assert not any(c['id']==$PC for c in d['items']), d; print('  u2 cannot see ✓')" && ok "私有库对非成员不可见" || ng "私有库泄漏"
@@ -188,9 +224,9 @@ echo "$MCP" | grep -q "\"version\": \"$VER\"" && ok "MCP serverInfo $VER" || ng 
 echo "$MCP" | grep -q '"id": 3, "result": {"content": \[{"type": "text", "text": "{\\"items\\": \[' && ok "MCP kb.list_users 可调用" || ng "MCP kb.list_users 异常"
 A() { TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb python3 /tmp/kbfix/as_appuser.py "$@"; }
 CLIU=$(A python3 $APP/cli.py users </dev/null 2>&1); echo "$CLIU" | grep -q '"items": \[' && ok "CLI users" || ng "CLI users 异常"
-CLIM=$(A python3 $APP/cli.py members --collection 1 </dev/null 2>&1); echo "$CLIM" | grep -q '"items": \[' && ok "CLI members" || ng "CLI members 异常: $(echo "$CLIM" | head -3 | tr '\n' ' ')"
-CLIA=$(A python3 $APP/cli.py member-add --collection 1 --uid 1005 --role reader </dev/null 2>&1); echo "$CLIA" | grep -q '"role": "reader"' && ok "CLI member-add" || ng "CLI member-add 异常: $(echo "$CLIA" | head -3 | tr '\n' ' ')"
-CLID=$(A python3 $APP/cli.py member-del --collection 1 --uid 1005 </dev/null 2>&1); echo "$CLID" | grep -q '"ok": true' && ok "CLI member-del" || ng "CLI member-del 异常"
+CLIM=$(A python3 $APP/cli.py members --collection $SHARED_ID </dev/null 2>&1); echo "$CLIM" | grep -q '"items": \[' && ok "CLI members" || ng "CLI members 异常: $(echo "$CLIM" | head -3 | tr '\n' ' ')"
+CLIA=$(A python3 $APP/cli.py member-add --collection $SHARED_ID --uid 1005 --role reader </dev/null 2>&1); echo "$CLIA" | grep -q '"role": "reader"' && ok "CLI member-add" || ng "CLI member-add 异常: $(echo "$CLIA" | head -3 | tr '\n' ' ')"
+CLID=$(A python3 $APP/cli.py member-del --collection $SHARED_ID --uid 1005 </dev/null 2>&1); echo "$CLID" | grep -q '"ok": true' && ok "CLI member-del" || ng "CLI member-del 异常"
 CLIR=$(A python3 $APP/cli.py user-set 1005 --role admin </dev/null 2>&1); echo "$CLIR" | grep -q '"role": "admin"' && ok "CLI user-set 预置角色" || ng "CLI user-set 异常: $(echo "$CLIR" | head -3 | tr '\n' ' ')"
 A python3 $APP/cli.py user-set 1005 --role member </dev/null >/dev/null 2>&1; ok "CLI user-set 恢复"
 echo "## 12d. v0.5.0 多源网页抓取 + 上传类型扩展（pptx/xlsx/epub）"
@@ -276,6 +312,33 @@ for i in $(seq 1 60); do st=$($C "http://x/api/documents/$AID" -H "$H" </dev/nul
 $C "http://x/api/documents/$AID" -H "$H" </dev/null | j "assert d['status']=='ready' and d['chunk_count']>=1, d; print('  status=%s chunks=%s note=%s' % (d['status'], d['chunk_count'], (d.get('note') or '')[:70]))" && ok "扫描版 PDF 经本地 CPU OCR 入库" || ng "本地 OCR 入库失败"
 $C -G http://x/api/search --data-urlencode "q=银河坐标轴" --data-urlencode "collectionId=$ACOL" -H "$H" </dev/null | j "assert d['total']>=1, d; print('  命中 %d 条' % d['total'])" && ok "搜索命中本地 OCR 文本" || ng "未命中本地 OCR 文本"
 $C -X DELETE http://x/api/collections/$ACOL -H "$H" -o /dev/null </dev/null; ok "清理 AI 临时库"
+echo "## 13b. v0.8.0 检索体验：运算符 / facets / 搜索历史"
+# 运算符解析（真实文档库上验证语法不报 500 且语义正确）
+$C -G http://x/api/search --data-urlencode "q=size:>1000kb" -H "$H" </dev/null | j "assert isinstance(d.get('items'),list), d" && ok "运算符 size:> 解析" || ng "size:> 异常"
+$C -G http://x/api/search --data-urlencode "q=name:scan" -H "$H" </dev/null | j "assert d['total']>=1, d; print('  name:scan → %d' % d['total'])" && ok "运算符 name: 过滤" || ng "name: 异常"
+$C -G http://x/api/search --data-urlencode "q=银河坐标轴 -extension:png" -H "$H" </dev/null | j "assert isinstance(d.get('items'),list), d" && ok "运算符 -extension 排除" || ng "-extension 异常"
+$C -G http://x/api/search --data-urlencode "q=知识库 OR 银河" -H "$H" </dev/null | j "assert d['total']>=1, d" && ok "OR 运算符" || ng "OR 异常"
+# facets（facets=1 显式开启）
+$C -G http://x/api/search --data-urlencode "q=知识库" --data-urlencode "facets=1" -H "$H" </dev/null | j "f=d.get('facets'); assert f and isinstance(f.get('extensions'),list), d; print('  facets ext=%s cat=%s col=%s' % ([x['value'] for x in f['extensions'][:3]], [x['value'] for x in f['categories'][:3]], [x.get('label') for x in f['collections'][:3]]))" && ok "facets 过滤面" || ng "facets 异常"
+# 搜索历史：登录用户隔离 + 清除
+$C http://x/api/search/history -H "$H" </dev/null | j "assert isinstance(d.get('items'),list), d; print('  history items=%d' % len(d['items']))" && ok "搜索历史列表（桌面 uid）" || ng "history 异常"
+$C -G http://x/api/search --data-urlencode "q=银河坐标轴八八六四" -H "$H" </dev/null >/dev/null; $C http://x/api/search/history -H "$H" </dev/null | j "qs=[x['query'] for x in d['items']]; assert '银河坐标轴八八六四' in qs, qs; print('  刚搜的词已入历史')" && ok "搜索后写入历史" || ng "历史未写入"
+$C -X DELETE http://x/api/search/history -H "$H" </dev/null | j "assert d.get('ok'), d" && ok "清除自己的历史" || ng "清除失败"
+$C http://x/api/search/history -H "X-Trim-Userid: 777" </dev/null | j "assert isinstance(d.get('items'),list), d" && ok "历史按 uid 隔离（777 不受影响）" || ng "uid 隔离异常"
+echo "## 13c. v0.8.0 抓取源排除模式（真实文件系统）"
+# 授权根已在头部动态确定；无授权目录的机器（TRIM_DATA_ACCESSIBLE_PATHS 为空）跳过本节——服务端拒绝越界路径是正确行为
+if [ "$HAS_AUTH" = 1 ]; then
+EXROOT=${AUTH1}e2e-excl; rm -rf $EXROOT; mkdir -p $EXROOT/备份; echo '机器学习 alpha 正文' > $EXROOT/keep.txt; echo '应排除 草稿' > $EXROOT/skip草稿.txt; echo '应排除 备份' > $EXROOT/备份/b.txt; chmod -R a+rx $EXROOT 2>/dev/null || true
+EXCOL=$($C -X POST http://x/api/collections -H "$H" -H "$J" -d '{"name":"e2e-excl"}' </dev/null | j "print(d.get('id') or d.get('collection',{}).get('id',''))")
+EXSRC=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$EXCOL,\"kind\":\"folder\",\"path\":\"$EXROOT\",\"excludeGlob\":\"*草稿*, 备份/*\"}" </dev/null | j "assert d.get('exclude_glob')=='*草稿*, 备份/*', d; print(d['id'])")
+[ -n "$EXSRC" ] && ok "建源带 excludeGlob（已存库）" || ng "excludeGlob 未入库"
+$C -X POST http://x/api/sources/$EXSRC/scan -H "$H" </dev/null | j "s=d.get('stat',{}); print('  stat=%s' % s); assert s.get('added')==1 and s.get('excluded')==2, s" && ok "扫描排除 2 个命中文件（只入 keep.txt）" || ng "排除未生效"
+$C -G http://x/api/search --data-urlencode "q=排除" --data-urlencode "collectionId=$EXCOL" -H "$H" </dev/null | j "assert d['total']==0, d" && ok "排除文件内容不可搜索" || ng "排除文件被入库"
+$C -X DELETE http://x/api/collections/$EXCOL -H "$H" -o /dev/null </dev/null; rm -rf $EXROOT; ok "清理排除模式临时库"
+else
+  echo "  跳过：本机无授权目录（TRIM_DATA_ACCESSIBLE_PATHS 为空），文件夹抓取类用例不适用"
+fi
+UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); for kw in searchSuggest renderFacets applyFacet mExclude facetHost; do echo "$UIHTML" | grep -q "$kw" && ok "UI 含 $kw" || ng "UI 缺 $kw"; done
 echo "## 14. 清理测试文档"
 for i in $DID $PID; do $C -X DELETE http://x/api/documents/$i -H "$H" -o /dev/null; done; ok "清理"
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

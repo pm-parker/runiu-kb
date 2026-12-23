@@ -22,7 +22,8 @@ if not m:
 js = m.group(1)
 # 剔除 CSS var(--x) 与字符串字面量里的干扰：只扫 <script> 内容，已天然排除 <style>；
 # 但 onclick 属性里可能含 .click() 这类方法调用，在下方用 (?<![\w.$]) 排除。
-CSS_FN = {"var", "click", "focus", "blur", "submit", "reset", "select", "scrollIntoView"}
+CSS_FN = {"var", "click", "focus", "blur", "submit", "reset", "select", "scrollIntoView",
+          "rgba", "rgb", "hsl", "hsla", "calc", "url"}
 
 # ---- 1. 收集已定义的标识符 ----
 defined = set()

@@ -1,5 +1,5 @@
 appname               = runiu-kb
-version               = "0.7.0"
+version               = "0.8.0"
 display_name          = 儒牛知识库
 desc                  = 个人与团队知识库中台：通吃 PDF、Word、PPT、Excel、EPUB、图片 OCR 与网页多源抓取，极速解析、秒级检索。SQLite FTS5 全文检索，可选语义检索；支持 MCP / CLI / Skill 扩展接入；仅在用户授权目录内工作，非 root 权限运行，不开放网络端口
 maintainer            = pm-parker
@@ -12,4 +12,4 @@ disable_authorization_path = false
 desktop_uidir         = ui
 desktop_applaunchname = runiu-kb.main
 ctl_stop              = true
-changelog             = V0.7.0: 全设备兼容（x86-64/ARM/riscv64 按架构+glibc+指令集选型，ARM 自动切 tesseract/远端）+ GPU 节点权限诊断 + 低内存标记 + 设置页「AI 能力中心」面板。V0.6.0: AI 能力中心（硬件/驱动检测 + 推荐方案 + 一键安装本地 CPU OCR）+ 新增 PaddleOCR-json 本地引擎 + OCR 引擎选择。V0.5.1: UI 重设计（真实渲染门禁）+ 修复解析器乱码三处。V0.5.0: 多源网页抓取（单 URL 预览/入库 + 网站同站 BFS 抓取源，默认防 SSRF）与上传类型扩展（纯标准库解析 .pptx/.xlsx/.epub；旧 .doc 友好提示）；前端/MCP/CLI 同步。V0.4.1: 修复前端 render() 误删 + UI 静态门禁。V0.4.0: 团队多用户与四级权限。V0.3.0: 授权目录抓取 + memories/threads。V0.2.0: 远端 OCR + reparse。V0.1.0: 首个版本。
+changelog             = V0.8.0: 检索体验对齐 Qsirch（size:/name:/extension:/category: 运算符、OR、-排除词、facets 过滤面、按用户隔离的搜索历史）+ 抓取源排除模式（excludeGlob，folder/web 通用）。V0.7.0: 全设备兼容（x86-64/ARM/riscv64 按架构+glibc+指令集选型，ARM 自动切 tesseract/远端）+ GPU 节点权限诊断 + 低内存标记 + 设置页「AI 能力中心」面板。V0.6.0: AI 能力中心（硬件/驱动检测 + 推荐方案 + 一键安装本地 CPU OCR）+ 新增 PaddleOCR-json 本地引擎 + OCR 引擎选择。V0.5.1: UI 重设计（真实渲染门禁）+ 修复解析器乱码三处。V0.5.0: 多源网页抓取（单 URL 预览/入库 + 网站同站 BFS 抓取源，默认防 SSRF）与上传类型扩展（纯标准库解析 .pptx/.xlsx/.epub；旧 .doc 友好提示）；前端/MCP/CLI 同步。V0.4.1: 修复前端 render() 误删 + UI 静态门禁。V0.4.0: 团队多用户与四级权限。V0.3.0: 授权目录抓取 + memories/threads。V0.2.0: 远端 OCR + reparse。V0.1.0: 首个版本。

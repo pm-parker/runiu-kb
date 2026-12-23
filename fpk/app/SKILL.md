@@ -4,7 +4,7 @@
 
 ## 能力
 
-- **kb.search**：全文检索（FTS5）+ 可选语义检索
+- **kb.search**：全文检索（FTS5）+ 可选语义检索；支持运算符 `size:>10MB` / `name:xx` / `extension:pdf` / `category:image` / `-word` 排除 / `OR`，响应含 facets 过滤面；搜索历史按用户隔离（GET/DELETE /api/search/history）
 - **kb.list_collections**：列出知识库
 - **kb.list_documents**：列出文档
 - **kb.get_document**：文档详情 + 分块预览
@@ -55,8 +55,8 @@ python3 /vol1/@appcenter/runiu-kb/cli.py reparse 12
 
 # 抓取源（本地授权目录 / 网站 BFS）
 python3 /vol1/@appcenter/runiu-kb/cli.py folders                      # 查看已授权目录
-python3 /vol1/@appcenter/runiu-kb/cli.py source-add --path /vol1/1000/文档 --collection 1 --label 产品资料
-python3 /vol1/@appcenter/runiu-kb/cli.py source-add --url https://docs.example.com/ --collection 1 --depth 1 --max-pages 30
+python3 /vol1/@appcenter/runiu-kb/cli.py source-add --path /vol1/1000/文档 --collection 1 --label 产品资料 --exclude '*.草稿.md, 备份/*'
+python3 /vol1/@appcenter/runiu-kb/cli.py source-add --url https://docs.example.com/ --collection 1 --depth 1 --max-pages 30 --exclude '*/tag/*'
 python3 /vol1/@appcenter/runiu-kb/cli.py sources                      # 列表
 python3 /vol1/@appcenter/runiu-kb/cli.py source-scan 1               # 立即增量扫描
 

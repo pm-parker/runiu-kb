@@ -13,8 +13,8 @@
   runiu-kb reparse DOC_ID                  # 重新解析（OCR/解析器变更后）
   runiu-kb folders                        # 已授权目录
   runiu-kb sources                        # 抓取源列表
-  runiu-kb source-add --path DIR --collection ID [--label L] [--interval SEC] [--no-recursive]
-  runiu-kb source-add --url URL --collection ID [--depth 0..2] [--max-pages N] [--allow-private] [--label L] [--interval SEC]
+  runiu-kb source-add --path DIR --collection ID [--label L] [--interval SEC] [--no-recursive] [--exclude GLOBS]
+  runiu-kb source-add --url URL --collection ID [--depth 0..2] [--max-pages N] [--allow-private] [--label L] [--interval SEC] [--exclude GLOBS]
   runiu-kb source-scan SRC_ID             # 立即增量扫描
   runiu-kb memories [--kind fact|preference|note] [--collection ID]
   runiu-kb memory-add "内容" [--kind K] [--collection ID]
@@ -157,11 +157,13 @@ def main(argv: list[str]) -> int:
                 "depth": int(_arg(argv, "--depth", "1")),
                 "maxPages": int(_arg(argv, "--max-pages", "30")),
                 "allowPrivate": "--allow-private" in argv,
+                "excludeGlob": _arg(argv, "--exclude", ""),
             }
         else:
             body = {
                 "collectionId": int(cid), "kind": "folder", "path": path, "label": _arg(argv, "--label"),
                 "intervalSec": int(_arg(argv, "--interval", "3600")), "recursive": 0 if "--no-recursive" in argv else 1,
+                "excludeGlob": _arg(argv, "--exclude", ""),
             }
         print(_fmt(_request("POST", "/api/sources", body)))
     elif cmd == "source-scan":

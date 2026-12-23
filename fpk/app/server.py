@@ -34,6 +34,7 @@ import fnos_api  # noqa: E402
 import ingest  # noqa: E402
 import ocr  # noqa: E402
 import search as searchmod  # noqa: E402
+import query_parser  # noqa: E402
 import sysinfo  # noqa: E402
 import webfetch  # noqa: E402
 from database import Database  # noqa: E402
@@ -257,12 +258,34 @@ def upload_document(body: dict):
 
 
 # ------------------------------------------------------------------ search
-def do_search(q: dict):
+def do_search(q: dict, uid: int = 0):
     query = q.get("q") or ""
     cid = _q_int(q, "collectionId", None)  # 未传 = 全库检索（不能是 0：collection_id=0 永远无命中）
     limit = _q_int(q, "limit", 20)
     semantic = q.get("semantic", "1") != "0"
-    return searchmod.search(_db, query, collection_id=cid, limit=limit, semantic=semantic)
+    parsed = query_parser.parse(query)
+    out = searchmod.search(_db, query, collection_id=cid, limit=limit, semantic=semantic, parsed=parsed,
+                           uid=uid)
+    # 权限过滤统一在这层做（uid≠0 时只保留可见知识库的结果；uid=0 = Bearer/CLI 全库）
+    scope = None
+    if uid:
+        scope = [c["id"] for c in list_collections(uid)]
+        allowed = set(scope)
+        out["items"] = [i for i in out["items"] if i.get("collectionId") in allowed]
+        out["total"] = len(out["items"])
+    if q.get("facets", "1") != "0":
+        out["facets"] = _db.search_facets(parsed, collection_id=cid, uid_scope=scope)
+    return out
+
+
+# ------------------------------------------------------------------ search history
+def search_history_list(uid: int = 0):
+    return {"items": _db.search_history(uid=uid)}
+
+
+def search_history_clear(uid: int = 0):
+    _db.search_history_clear(uid=uid)
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ settings / embedding
@@ -405,7 +428,8 @@ def create_source(body: dict):
         raise ApiError("VALIDATION", "非法路径", 422)
     labels = fnos_api.semantic_paths([path])
     sid = _db.create_source(cid, path, str(body.get("label") or crawler.semantic(labels, path)),
-                             int(bool(body.get("recursive", True))), _q_int(body, "intervalSec", 0))
+                             int(bool(body.get("recursive", True))), _q_int(body, "intervalSec", 0),
+                             exclude_glob=str(body.get("excludeGlob") or ""))
     return _db.get_source(sid), 201
 
 
@@ -423,7 +447,8 @@ def _create_web_source(cid: int, body: dict) -> tuple:
     label = str(body.get("label") or "").strip() or urllib.parse.urlsplit(url).netloc
     sid = _db.create_source(cid, url, label, 1, _q_int(body, "intervalSec", 0), kind="web",
                              depth=depth, max_pages=max_pages,
-                             allow_private=int(bool(body.get("allowPrivate", False))))
+                             allow_private=int(bool(body.get("allowPrivate", False))),
+                             exclude_glob=str(body.get("excludeGlob") or ""))
     return _db.get_source(sid), 201
 
 
@@ -489,6 +514,10 @@ def patch_source(sid: int, body: dict):
         fields["max_pages"] = fields.pop("maxPages")
     if "allowPrivate" in fields:
         fields["allow_private"] = fields.pop("allowPrivate")
+    if "excludeGlob" in body:
+        fields["exclude_glob"] = str(body["excludeGlob"] or "")
+    elif "exclude_glob" in body:
+        fields["exclude_glob"] = str(body["exclude_glob"] or "")
     if "intervalSec" in body:
         fields["interval_sec"] = body["intervalSec"]
     elif "interval_sec" in body:
@@ -1060,16 +1089,16 @@ class Handler(BaseHTTPRequestHandler):
         return bool(_db.collection_role(int(cid), self.uid))
 
     def _route_search(self, method, r0, r1, r2, q, body, raw, ctype):
+        # dispatch 按首段分发：/api/search/history → r0="search", r1="history"
+        if method == "GET" and r1 == "history":
+            return self._json(search_history_list(uid=self.uid or 0))
+        if method == "DELETE" and r1 == "history":
+            return self._json(search_history_clear(uid=self.uid or 0))
         if method == "GET":
             self._require(_int_or(q.get("collectionId")), "reader")
             t0 = time.time()
-            out = do_search(q)
+            out = do_search(q, uid=self.uid or 0)
             out["tookMs"] = round((time.time() - t0) * 1000, 1)
-            if self.uid and not q.get("collectionId"):
-                # 全库检索：过滤无权知识库的结果（个人版 uid=0 不过滤）
-                allowed = {c["id"] for c in list_collections(self.uid)}
-                out["items"] = [i for i in out["items"] if i.get("collectionId") in allowed]
-                out["total"] = len(out["items"])
             return self._json(out)
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 

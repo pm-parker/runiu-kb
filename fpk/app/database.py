@@ -244,6 +244,13 @@ class Database:
         if "source_url" not in cols:
             conn.execute("ALTER TABLE documents ADD COLUMN source_url TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_documents_source_url ON documents(source_url)")
+        # v0.8.0 搜索历史按用户隔离：search_log 加 uid（老数据归 uid=0）
+        lcols = {r["name"] for r in conn.execute("PRAGMA table_info(search_log)").fetchall()}
+        if "uid" not in lcols:
+            conn.execute("ALTER TABLE search_log ADD COLUMN uid INTEGER NOT NULL DEFAULT 0")
+        # v0.8.0 抓取/目录源排除模式
+        if "exclude_glob" not in scols:
+            conn.execute("ALTER TABLE sources ADD COLUMN exclude_glob TEXT NOT NULL DEFAULT ''")
 
     # ---------------- collections ----------------
     def list_collections(self, uid: int = 0):
@@ -459,83 +466,266 @@ class Database:
         return [dict(r) for r in rows]
 
     # ---------------- search ----------------
-    def fts_search(self, query: str, collection_id: int | None = None, limit: int = 20):
+    def fts_search(self, query: str, collection_id: int | None = None, limit: int = 20, parsed: "dict | None" = None):
         """检索，返回 [{chunk_id, document_id, seq, text, score}]。
+
+        parsed: query_parser.parse() 结果（None 时内部解析裸词）。
+        运算符：-排除 / OR / "短语" / name: extension: category: path:
+        collection: size: modified: created:（全部参数化绑定）。
 
         中文分词策略（实测 sqlite 3.40.1）：
         - unicode61 对连续汉字失效（整段汉字 = 1 token），故用 trigram
         - trigram 只命中 ≥3 字符的词；中文 2 字词（知识/软件）是盲区
         - 兜底：trigram 无命中或词 <3 字符时，应用层 LIKE 补检
         """
+        import query_parser as _qp
         conn = self._conn()
-        query = (query or "").strip()
-        if not query:
+        p = parsed if parsed is not None else _qp.parse(query)
+        query = p["raw"].strip()
+        has_op = bool(p["fts"] or p["filters"] or p["excluded"])
+        if not has_op and not query:
             return []
-        terms = [t for t in query.split() if t]
-        if not terms:
+        terms = p["words"] if has_op else [t for t in query.split() if t]
+        if not terms and not has_op:
             return []
 
+        # ---- 过滤条件（来自运算符解析，全部参数化） ----
+        doc_where: list = []
+        doc_vals: list = []
+        if collection_id is not None:
+            doc_where.append("d.collection_id = ?")
+            doc_vals.append(collection_id)
+        if p["filters"].get("name"):
+            doc_where.append("(" + " OR ".join("d.filename LIKE ?" for _ in p["filters"]["name"]) + ")")
+            doc_vals += ["%%%s%%" % v for v in p["filters"]["name"]]
+        if p["filters"].get("path"):
+            doc_where.append("(" + " OR ".join("d.source_path LIKE ?" for _ in p["filters"]["path"]) + ")")
+            doc_vals += ["%%%s%%" % v for v in p["filters"]["path"]]
+        if p["filters"].get("extension"):
+            doc_where.append("(" + " OR ".join("LOWER(d.filename) LIKE ?" for _ in p["filters"]["extension"]) + ")")
+            doc_vals += ["%%.%s" % v.lower().lstrip(".") for v in p["filters"]["extension"]]
+        if p["filters"].get("category"):
+            cat_ors = []
+            for c in p["filters"]["category"]:
+                prefixes = _qp.CATEGORY_TYPES.get(c.lower().strip('"'))
+                if prefixes:
+                    cat_ors.append("(" + " OR ".join("LOWER(d.content_type) LIKE ?" for _ in prefixes) + ")")
+                    doc_vals += ["%" + pfx + "%" for pfx in prefixes]
+                else:  # 当作扩展名兜底
+                    cat_ors.append("LOWER(d.filename) LIKE ?")
+                    doc_vals.append("%%.%s" % c.lower().strip('"'))
+            doc_where.append("(" + " OR ".join(cat_ors) + ")")
+        if p["filters"].get("size"):
+            sz_ors = []
+            for s in p["filters"]["size"]:
+                sb = _qp.size_bounds(s)
+                if not sb:
+                    continue
+                op, nbytes = sb
+                sz_ors.append("d.size_bytes %s ?" % op)
+                doc_vals.append(nbytes)
+            if sz_ors:
+                doc_where.append("(" + " AND ".join(sz_ors) + ")")
+        for fld, col in (("modified", "d.updated_at"), ("created", "d.created_at")):
+            dt_ors = []
+            for dv in p["filters"].get(fld, []):
+                db2 = _qp.date_bounds(dv)
+                if db2:
+                    dt_ors.append("(%s >= ? AND %s <= ?)" % (col, col))
+                    doc_vals += [db2[0], db2[1]]
+            if dt_ors:
+                doc_where.append("(" + " OR ".join(dt_ors) + ")")
+        if p["filters"].get("collection"):
+            try:
+                doc_where.append("d.collection_id = ?")
+                doc_vals.append(int(p["filters"]["collection"][0]))
+            except (ValueError, TypeError):
+                pass
+        # 排除词（文档级：任一 chunk 命中即整篇排除）；绑定参数由 _doc_filter_vals 统一产出
+        excl_vals: list = []
+
+        def _doc_filter_sql(alias_d="d") -> str:
+            """documents 级过滤片段（含排除词 + 否定字段过滤），参数与 _doc_filter_vals 对应。"""
+            parts = list(doc_where)
+            parts += ["%s.id NOT IN (SELECT document_id FROM document_chunks WHERE text LIKE ?)" % alias_d
+                      for _ in p["excluded"]]
+            negs = p.get("excl_filters") or {}
+            if negs.get("name"):
+                for v in negs["name"]:
+                    parts.append("%s.filename NOT LIKE ?" % alias_d)
+            if negs.get("extension"):
+                for v in negs["extension"]:
+                    parts.append("LOWER(%s.filename) NOT LIKE ?" % alias_d)
+            if negs.get("path"):
+                for v in negs["path"]:
+                    parts.append("(%s.source_path IS NULL OR %s.source_path NOT LIKE ?)" % (alias_d, alias_d))
+            if negs.get("category"):
+                for c in negs["category"]:
+                    prefixes = _qp.CATEGORY_TYPES.get(c.lower())
+                    if prefixes:
+                        conds = " OR ".join("LOWER(%s.content_type) LIKE ?" % alias_d for _ in prefixes)
+                        parts.append("NOT (" + conds + ")")
+                    else:  # 未知分类当扩展名兜底（与正路径一致）
+                        parts.append("LOWER(%s.filename) NOT LIKE ?" % alias_d)
+            return (" AND ".join(parts)) if parts else ""
+
+        def _doc_filter_vals() -> list:
+            vals = list(doc_vals)
+            vals += ["%%%s%%" % w for w in p["excluded"]]
+            negs = p.get("excl_filters") or {}
+            for v in negs.get("name", []):
+                vals.append("%%%s%%" % v)
+            for v in negs.get("extension", []):
+                vals.append("%%.%s" % v.lower().lstrip("."))
+            for v in negs.get("path", []):
+                vals.append("%%%s%%" % v)
+            for c in negs.get("category", []):
+                prefixes = _qp.CATEGORY_TYPES.get(c.lower())
+                if prefixes:
+                    vals += ["%" + pfx + "%" for pfx in prefixes]
+                else:
+                    vals.append("%%.%s" % c.lower().strip('"'))
+            return vals
+
         # ---- trigram 路 ----
-        fts_q = " OR ".join('"%s"' % t.replace('"', '""') for t in terms)
+        fts_q = p["fts"] or " OR ".join('"%s"' % t.replace('"', '""') for t in terms)
         rows = []
         try:
-            if collection_id is not None:
+            dfilter = _doc_filter_sql()
+            dvals = _doc_filter_vals()
+            if fts_q:
                 sql = (
                     "SELECT f.rowid AS chunk_id, c.document_id, c.seq, c.text, "
                     "bm25(document_chunks_fts) AS score "
                     "FROM document_chunks_fts f JOIN document_chunks c ON c.id = f.rowid "
+                    "JOIN documents d ON d.id = c.document_id "
                     "WHERE document_chunks_fts MATCH ? "
-                    "AND c.document_id IN (SELECT id FROM documents WHERE collection_id = ?) "
-                    "ORDER BY score LIMIT ?"
+                    + ("AND " + dfilter + " " if dfilter else "")
+                    + "ORDER BY score LIMIT ?"
                 )
-                vals = [fts_q, collection_id, limit]
-            else:
+                vals = [fts_q] + dvals + [limit]
+            else:  # 纯过滤（无检索词）：按过滤条件列出文档的 chunks
                 sql = (
-                    "SELECT f.rowid AS chunk_id, c.document_id, c.seq, c.text, "
-                    "bm25(document_chunks_fts) AS score "
-                    "FROM document_chunks_fts f JOIN document_chunks c ON c.id = f.rowid "
-                    "WHERE document_chunks_fts MATCH ? "
-                    "ORDER BY score LIMIT ?"
+                    "SELECT c.id AS chunk_id, c.document_id, c.seq, c.text, 0.0 AS score "
+                    "FROM document_chunks c JOIN documents d ON d.id = c.document_id "
+                    + ("WHERE " + dfilter + " " if dfilter else "")
+                    + "ORDER BY c.document_id, c.seq LIMIT ?"
                 )
-                vals = [fts_q, limit]
+                vals = dvals + [limit]
             rows = [dict(r) for r in conn.execute(sql, vals).fetchall()]  # pi-lens-ignore: python-sql-injection
         except Exception:  # noqa: BLE001 - trigram 查询异常（如特殊字符）降级 LIKE
             rows = []
 
         # ---- LIKE 兜底：trigram 无命中或存在 <3 字符的词 ----
         short = any(len(t) < 3 for t in terms)
-        if not rows or short:
+        if (not rows or short) and terms:
             seen = {r["chunk_id"] for r in rows}
-            like_q = "%" + query + "%"
-            if collection_id is not None:
+            like_ors = " OR ".join("c.text LIKE ?" for _ in terms)
+            like_vals = ["%%%s%%" % t for t in terms]
+            dfilter = _doc_filter_sql()
+            dvals = _doc_filter_vals()
+            if dfilter:
                 sql = (
                     "SELECT c.id AS chunk_id, c.document_id, c.seq, c.text, 0.0 AS score "
                     "FROM document_chunks c JOIN documents d ON d.id = c.document_id "
-                    "WHERE c.text LIKE ? AND d.collection_id = ? "
+                    "WHERE (" + like_ors + ") AND " + dfilter + " "
                     "ORDER BY c.document_id, c.seq LIMIT ?"
                 )
-                vals = [like_q, collection_id, limit]
+                vals = like_vals + dvals + [limit]
             else:
                 sql = (
                     "SELECT c.id AS chunk_id, c.document_id, c.seq, c.text, 0.0 AS score "
                     "FROM document_chunks c "
-                    "WHERE c.text LIKE ? "
+                    "WHERE " + like_ors + " "
                     "ORDER BY c.document_id, c.seq LIMIT ?"
                 )
-                vals = [like_q, limit]
+                vals = like_vals + [limit]
             for r in conn.execute(sql, vals).fetchall():  # pi-lens-ignore: python-sql-injection
                 if r["chunk_id"] not in seen:
                     rows.append(dict(r))
         return rows[:limit]
 
-    def log_search(self, query: str, collection_id, results: int):
+    def log_search(self, query: str, collection_id, results: int, uid: int = 0):
         conn = self._conn()
         with self._write_lock:
             conn.execute(
-                "INSERT INTO search_log(query, collection_id, results) VALUES (?, ?, ?)",
-                (query, collection_id, results),
+                "INSERT INTO search_log(query, collection_id, results, uid) VALUES (?, ?, ?, ?)",
+                (query, collection_id, results, uid),
             )
             conn.commit()
+
+    def search_history(self, uid: int = 0, limit: int = 15):
+        """当前用户的最近搜索（去重、非空、按最近时间），前端下拉建议。"""
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT query, MAX(ts) AS ts, COUNT(*) AS times FROM search_log "
+            "WHERE TRIM(query) != '' AND uid = ? "
+            "GROUP BY query ORDER BY ts DESC LIMIT ?",
+            (uid, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def search_history_clear(self, uid: int = 0):
+        """只清当前用户的历史（不能全表删，否则成员可清掉所有人的记录）。"""
+        conn = self._conn()
+        with self._write_lock:
+            conn.execute("DELETE FROM search_log WHERE uid = ?", (uid,))
+            conn.commit()
+
+    def search_facets(self, parsed: "dict | None" = None, collection_id: "int | None" = None,
+                      uid_scope: "list | None" = None):
+        """按当前查询的过滤面聚合计数（Qsirch 式侧栏过滤器）。
+
+        parsed: 解析结果（不含本次新选 facet）；uid_scope: 可见知识库 id 列表（None=不过滤）。
+        返回 {extensions:[{value,count}], categories:[...], collections:[...]}
+        """
+        import query_parser as _qp
+        conn = self._conn()
+        p = parsed or {"fts": "", "excluded": [], "filters": {}, "excl_filters": {}, "words": [], "raw": ""}
+        # 复用 fts_search 的过滤构建：临时构造一个只含过滤条件的子查询
+        sub = _qp.parse("")
+        sub["filters"] = p.get("filters", {})
+        sub["excl_filters"] = p.get("excl_filters", {})
+        sub["excluded"] = p.get("excluded", [])
+        sub["fts"] = p.get("fts", "")
+        sub["words"] = p.get("words", [])
+        rows = self.fts_search(sub["raw"], collection_id=collection_id, limit=5000, parsed=sub)
+        doc_ids = sorted({r["document_id"] for r in rows})
+        out = {"extensions": [], "categories": [], "collections": []}
+        if not doc_ids:
+            return out
+        # 文档级聚合
+        placeholders = ",".join("?" for _ in doc_ids)
+        sql = "SELECT id, filename, content_type, collection_id FROM documents WHERE id IN (%s)" % placeholders
+        if uid_scope is not None:
+            sql += " AND collection_id IN (%s)" % ",".join("?" for _ in uid_scope)
+            docs = conn.execute(sql, doc_ids + list(uid_scope)).fetchall()
+        else:
+            docs = conn.execute(sql, doc_ids).fetchall()  # pi-lens-ignore: python-sql-injection
+        from collections import Counter
+        ext_c: Counter = Counter()
+        cat_c: Counter = Counter()
+        col_c: Counter = Counter()
+        for d in docs:
+            fn = d["filename"] or ""
+            ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else "(none)"
+            ext_c[ext] += 1
+            ct = (d["content_type"] or "").lower()
+            cat = "other"
+            for name, prefixes in _qp.CATEGORY_TYPES.items():
+                if any(pfx in ct for pfx in prefixes):
+                    cat = name
+                    break
+            cat_c[cat] += 1
+            col_c[d["collection_id"]] += 1
+        out["extensions"] = [{"value": k, "count": v} for k, v in ext_c.most_common(12)]
+        out["categories"] = [{"value": k, "count": v} for k, v in cat_c.most_common(10)]
+        if col_c:
+            cols = conn.execute("SELECT id, name FROM collections").fetchall()
+            names = {c["id"]: c["name"] for c in cols}
+            out["collections"] = [{"value": str(k), "label": names.get(k, "#%s" % k), "count": v}
+                                  for k, v in col_c.most_common(10)]
+        return out
 
     # ---------------- tokens ----------------
     def list_tokens(self):
@@ -603,18 +793,19 @@ class Database:
 
     def create_source(self, collection_id: int, path: str, label: str = "", recursive: int = 1,
                       interval_sec: int = 0, kind: str = "folder", depth: int = 1,
-                      max_pages: int = 30, allow_private: int = 0) -> int:
+                      max_pages: int = 30, allow_private: int = 0, exclude_glob: str = "") -> int:
         conn = self._conn()
         with self._write_lock:
             conn.execute(
-                "INSERT INTO sources(collection_id, path, label, recursive, interval_sec, kind, depth, max_pages, allow_private) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "INSERT INTO sources(collection_id, path, label, recursive, interval_sec, kind, depth, max_pages, allow_private, exclude_glob) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(collection_id, path) DO UPDATE SET enabled = 1, label = excluded.label, "
                 "kind = excluded.kind, depth = excluded.depth, max_pages = excluded.max_pages, "
-                "allow_private = excluded.allow_private, interval_sec = excluded.interval_sec",
+                "allow_private = excluded.allow_private, interval_sec = excluded.interval_sec, "
+                "exclude_glob = excluded.exclude_glob",
                 (collection_id, path, label, int(bool(recursive)), int(interval_sec or 0),
                  kind or "folder", int(depth if depth is not None else 1),
-                 int(max_pages or 30), int(bool(allow_private))),
+                 int(max_pages or 30), int(bool(allow_private)), str(exclude_glob or "")),
             )
             conn.commit()
             rid = conn.execute("SELECT id FROM sources WHERE collection_id = ? AND path = ?",
@@ -622,12 +813,12 @@ class Database:
             return int(rid)
 
     def update_source(self, sid: int, **fields):
-        allowed = ("label", "enabled", "recursive", "interval_sec", "depth", "max_pages", "allow_private")
+        allowed = ("label", "enabled", "recursive", "interval_sec", "depth", "max_pages", "allow_private", "exclude_glob")
         sets, vals = [], []
         for k in allowed:
             if k in fields:
                 sets.append("%s = ?" % k)
-                vals.append(int(fields[k]) if k != "label" else str(fields[k]))
+                vals.append(str(fields[k]) if k in ("label", "exclude_glob") else int(fields[k]))
         if not sets:
             return self.get_source(sid)
         conn = self._conn()

@@ -11,6 +11,7 @@
 - 正文提取复用 extractor._extract_html；去导航/脚注靠 heuristics（取 <article>/<main>/最长 <p> 密度块）
 - 同站约束：默认只跟随与起点同 host 的链接（防跳到外站爬个没完）
 """
+import fnmatch
 import ipaddress
 import re
 import socket
@@ -312,6 +313,7 @@ def crawl_source(db, src: dict, kick=None, data_dir: str = "/data") -> dict:
     max_depth = min(_int_or(src.get("depth"), MAX_DEPTH), MAX_DEPTH)
     include = (src.get("include_pattern") or "").strip()
     exclude = (src.get("exclude_pattern") or "").strip()
+    glob_excl = [p.strip() for p in (src.get("exclude_glob") or "").replace(",", "\n").split("\n") if p.strip()]
     # 查重按 source_url（v0.5.0 早期把 URL 存在 source_path，后改为存副本路径——两者都兼容做 key）
     existing = {}
     for d in db.web_documents(src["collection_id"]):
@@ -326,6 +328,9 @@ def crawl_source(db, src: dict, kick=None, data_dir: str = "/data") -> dict:
             stat["skipped"] += 1
             continue
         if exclude and re.search(exclude, norm):
+            stat["skipped"] += 1
+            continue
+        if glob_excl and any(fnmatch.fnmatch(norm, p) for p in glob_excl):
             stat["skipped"] += 1
             continue
         try:
