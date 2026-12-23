@@ -1,5 +1,19 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.8.0 — 2026-12-23
+### 新增：检索体验对齐 Qsirch + 抓取源排除模式
+- **运算符检索** `fpk/app/query_parser.py`（新）：`size:>10mb` / `size:1mb-50mb`（KB/MB/GB，上下界）/ `name:关键词` / `extension:pdf` / `category:doc` + 相邻 OR + `-排除词`；全部编译为 FTS5 MATCH 片段（值白名单转义，注入安全），与语义检索融合链路兼容
+- **facets 过滤面**：搜索响应新增 facets（按 collection/category/extension 聚合计数），前端渲染可点击过滤条
+- **搜索历史**：按 uid 隔离；`GET /api/search/history`、`DELETE /api/search/history`；桌面/Bearer 用户分开记录；MCP/CLI 搜索（uid=-1）不污染历史
+- **抓取源排除模式**：sources.exclude_glob 列（v0.8.0 迁移），folder/web 通用；`fnmatch` 排除 + `excluded` 计数入扫描 stat；前端建/编源 UI；MCP `kb.add_source` excludeGlob、CLI `source-add --exclude`、SKILL.md 同步
+- search 响应增加 omitted 提示（无权限库被过滤时）
+### 修复
+- search history 路由错位：`r0=="history"` 判定在 `_route_search` 内但 dispatch 先按首段分发，history 永远落普通搜索
+- CLI members/多用户 E2E 硬编码 collection id=1（旧库自增序列已前进会 FK 失败）→ 动态锚定共享库 id
+- E2E 授权根探测硬编码 kbtest → 改为遍历 server env `TRIM_DATA_ACCESSIBLE_PATHS` + 包用户真实 listdir 双重校验（trimacl deny 目录正确跳过，详见 gap-analysis 七节）
+### 验证
+- 本地 smoke 全绿；测试机 E2E 146/146；发布前双机回归 135/135（授权目录带 deny ACE 正确跳过文件夹节）
+
 ## v0.7.0 — 2026-12-23
 ### 新增：全设备兼容（不针对单一机型，覆盖各类飞牛设备）
 - **兼容矩阵** `ai_deps.PACKAGES[*].assets[]`：按 `arch × glibc × 内存` 选资产；当前 paddleocr-json 两资产（glibc≥2.31 x86_64 124MB / glibc≥2.27 x86_64 186MB），ARM/RISC-V 明确不兼容并给原因（上游无 arm64 预编译，issue #689）

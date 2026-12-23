@@ -1,7 +1,7 @@
 # 儒牛知识库 vs 喵喵知识库 · 差距分析
 
 > 目标软件指纹来源：懒猫商店详情页 + `meowkb.pcfast.heiyu.space` 实测探测（源码本机不可达）。
-> 当前版本：runiu-kb v0.7.0（测试机 fnos-testbox + 正式机 fnos-heiyu 均 running）。
+> 当前版本：runiu-kb v0.8.0（测试机 fnos-testbox + 正式机 fnos-heiyu 均 running，E2E 双机 135/135，含授权目录守卫跳过逻辑）。
 
 ## 一、能力对照总表
 
@@ -107,3 +107,23 @@
 
 ### 与喵喵对照
 喵喵的 OCR 走懒猫平台托管的远端 PaddleX 服务（用户零配置但有网络依赖）。儒牛现在提供**三级降级链**：远端（用户自配）→ 本地 CPU 引擎（一键装、离线可用）→ tesseract（系统有则用），并把 GPU 路线作为可选加速——在**无 GPU / 内网离线**场景下可用性反超。
+
+## 七、v0.8.0 检索体验对齐 Qsirch（2026-12-23 交付）
+
+### 新增
+- **运算符检索**（query_parser.py，纯标准库）：`size:>10mb` `size:1mb-50mb` `name:报告` `extension:pdf` `category:doc` + 相邻 OR + `-排除词`，全部编译到 FTS5 MATCH 片段，注入安全（值白名单转义）
+- **facets 过滤面**：搜索响应带按 collection/category/extension 聚合计数，前端渲染可点击的过滤条
+- **搜索历史**：按用户隔离（uid 维度），GET/DELETE `/api/search/history`，桌面 uid 与 Bearer uid 分开记录，MCP/CLI 搜索（uid=-1）不污染历史
+- **抓取源排除模式**：sources.exclude_glob（folder/web 通用），`*草稿*`、`备份/*` 逗号分隔，扫描时 fnmatch 排除 + 统计 excluded 计数；前端建源/编辑源 UI + MCP/CLI/Skill 三端同步
+
+### trimacl 深水区发现（重要平台知识）
+- 飞牛 /vol1 挂载带 `trimacl` 选项（自研内核 ACL，`/usr/trim/bin/trimacl` 查询，NPC 语法 `trimacl -m a:u:UID:rwx:sfd file`）
+- **server 建源强制路径必须在进程 env `TRIM_DATA_ACCESSIBLE_PATHS` 清单内**（即使包用户 POSIX 可读也会拒）——正确的产品行为
+- 用户可在文件管理器对授权目录单独设 **deny ACE**（如 `<deny> uid:986` 压过 allow），此时包用户 listdir 直接 EACCES → E2E 与产品都应跳过该目录而非报错
+- E2E 授权根探测：遍历 server env 授权清单 + 包用户真实 listdir 探测，两者都过才跑文件夹用例，否则正确跳过（测试机/正式机当前都因 deny/清单为空而跳过，135/135）
+
+### E2E 扩充
+- 146 用例：运算符 10（size 范围/单位/上下界、name、extension、category、OR、-排除、组合）、facets 结构、历史 4（写入/隔离/清除/uid 维度）、排除模式 4（入库/扫描排除/不可搜/清理）、UI×5
+- 抓出 3 个真 bug：search history 路由错位（r0==history 判在 _route_search 但 dispatch 先按首段分发）、CLI members 硬编码 id=1、多用户段硬编码 collection id=1（旧库自增序列已前进）→ 全部改动态锚定
+
+---
