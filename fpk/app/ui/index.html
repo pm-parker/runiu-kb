@@ -261,6 +261,7 @@ mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
       <a data-view="documents" title="文档"><svg class="i" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg><span>文档</span></a>
       <a data-view="sources" title="抓取源"><svg class="i" viewBox="0 0 24 24"><path d="M12 2v4"/><path d="M6 8v4"/><path d="M18 8v4"/><path d="M6 12a6 6 0 0 0 12 0"/><path d="M12 12v8"/><path d="M8 20h8"/></svg><span>抓取源</span></a>
       <a data-view="memory" title="记忆·会话"><svg class="i" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.5-3 5.7V17a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-2.3C6.2 13.5 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg><span>记忆·会话</span></a>
+      <a data-view="knowledge" title="知识图谱"><svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7.5l3.5 8"/><path d="M17 7.5l-3.5 8"/><path d="M7.5 6h9"/></svg><span>知识图谱</span></a>
       <div class="grp">系统</div>
       <a data-view="users" id="navUsers" style="display:none" title="用户"><svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>用户</span></a>
       <a data-view="settings" title="设置"><svg class="i" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>设置</span></a>
@@ -311,7 +312,9 @@ const IC = {
   sheet: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/>',
   slides: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v3"/><path d="M8 21h8"/><path d="M7 9h6"/><path d="M7 12h4"/>',
   bookopen: '<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
-  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  bulb: '<path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0 0 12 2z"/>',
+  graph: '<circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7.5l3.5 8"/><path d="M17 7.5l-3.5 8"/><path d="M7.5 6h9"/>'
 };
 // 按扩展名/来源选图标（纯视觉，不承载语义）
 const EXT_IC = {pdf:"file", doc:"file", docx:"file", txt:"file", md:"file", ppt:"slides", pptx:"slides", xls:"sheet", xlsx:"sheet", csv:"sheet", epub:"bookopen", html:"code", htm:"code", jpg:"scan", jpeg:"scan", png:"scan", webp:"scan", gif:"scan", bmp:"scan", tiff:"scan"};
@@ -522,6 +525,116 @@ async function toggleSource(id, enabled) {
 async function delSource(id, path) {
   if (!confirm("删除抓取源「" + path + "」？已入库文档保留（可到文档页删除）。")) return;
   try { await api("/sources/" + id, {method:"DELETE"}); toast("已删除"); render(); } catch(e) { toast(e.message, true); }
+}
+
+views.knowledge = async () => {
+  const cols = (await api("/collections")).items || [];
+  state.colMap = Object.fromEntries(cols.map(c => [c.id, c.name]));
+  const cid = state.kgCol || "";
+  return `<div class="view">
+    ${topbar("知识图谱", "", `<span class="crumb">实体 · 共现关联 · 回溯原始文件</span>`, "")}
+    <div class="searchbar">
+      <select id="kgCol" onchange="state.kgCol=this.value;render()">
+        <option value="">全部知识库</option>${cols.map(c => `<option value="${c.id}" ${String(c.id)===String(cid)?"selected":""}>${esc(c.name)}</option>`).join("")}
+      </select>
+      ${ghost("refresh", "重新提炼全部", 'onclick="redistillAll()"')}
+      <span id="kgStatus" class="status"></span>
+    </div>
+    <div id="kgWrap">${skeleton(2)}</div>
+    <div id="kgDetail"></div>
+  </div>`;
+};
+
+async function loadKG() {
+  if (state.view !== "knowledge") return;
+  const wrap = document.getElementById("kgWrap");
+  if (!wrap) return;
+  try {
+    const g = await api("/kg/graph" + (state.kgCol ? "?collectionId=" + state.kgCol : ""));
+    const nodes = g.nodes || [], edges = g.edges || [];
+    if (!nodes.length) {
+      // pi-lens-ignore: no-inner-html-js, no-inner-html
+      wrap.innerHTML = emptyBox("还没有提炼数据：上传文档后自动提炼，或点「重新提炼全部」");
+      return;
+    }
+    // 力导向布局（纯前端，无依赖）：初始化圆形 → 300 轮斥力+引力迭代
+    const W = wrap.clientWidth || 800, H = 420;
+    const N = nodes.map((n, i) => ({ ...n, x: W / 2 + Math.cos(i / nodes.length * 2 * Math.PI) * Math.min(W, H) / 2.5,
+                                    y: H / 2 + Math.sin(i / nodes.length * 2 * Math.PI) * Math.min(W, H) / 2.5 }));
+    const idx = Object.fromEntries(N.map((n, i) => [n.id, i]));
+    for (let it = 0; it < 300; it++) {
+      for (let i = 0; i < N.length; i++) for (let j = i + 1; j < N.length; j++) {
+        const a = N[i], b = N[j];
+        let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy || 1;
+        const f = 2600 / d2; const d = Math.sqrt(d2);
+        a.x += dx / d * f; a.y += dy / d * f; b.x -= dx / d * f; b.y -= dy / d * f;
+      }
+      for (const e of edges) {
+        const a = N[idx[e.src_id]], b = N[idx[e.dst_id]];
+        if (!a || !b) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+        const f = (d - 90) * 0.04;
+        a.x += dx / d * f; a.y += dy / d * f; b.x -= dx / d * f; b.y -= dy / d * f;
+      }
+      for (const n of N) {
+        n.x = Math.max(40, Math.min(W - 40, n.x)); n.y = Math.max(30, Math.min(H - 30, n.y));
+      }
+    }
+    const rMax = Math.max(...N.map(n => n.weight || 1), 1);
+    const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;background:var(--panel);border:1px solid var(--line);border-radius:8px">` +
+      edges.map(e => { const a = N[idx[e.src_id]], b = N[idx[e.dst_id]]; return a && b ?
+        `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--line)" stroke-width="${Math.min(3, 0.6 + (e.weight || 1) * 0.15)}"/>` : ""; }).join("") +
+      N.map(n => {
+        const r = 8 + 14 * Math.sqrt((n.weight || 1) / rMax);
+        return `<g transform="translate(${n.x},${n.y})" style="cursor:pointer" onclick="openEntity(${n.id})">
+          <circle r="${r}" fill="var(--accent)" fill-opacity="0.12" stroke="var(--accent)" stroke-width="1.2"/>
+          <text y="${r + 12}" text-anchor="middle" style="font-size:11px;fill:var(--fg)">${esc(n.name)}</text></g>`;
+      }).join("") + "</svg>";
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    wrap.innerHTML = `<div class="kg-meta"><b>${nodes.length}</b> 实体 · <b>${edges.length}</b> 关联${g.truncated ? " · 仅展示权重前 " + nodes.length + " 名" : ""}</div>` + svg;
+    state.kgData = { nodes: N, edges };
+  } catch (e) {
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    wrap.innerHTML = `<div class="empty" style="color:var(--danger)">${esc(e.message)}</div>`;
+  }
+}
+
+async function openEntity(id) {
+  const host = document.getElementById("kgDetail");
+  if (!host) return;
+  // pi-lens-ignore: no-inner-html-js, no-inner-html
+  host.innerHTML = skeleton(1);
+  try {
+    const e = await api("/kg/entity/" + id);
+    const docs = e.documents || [], kn = e.knowledge || [], nb = e.neighbors || [];
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+  host.innerHTML = `<div class="section"><div class="panel">
+      <div class="ph">${ic("graph")}<h2>${esc(e.name)}</h2><span class="desc">权重 ${Number(e.weight || 0).toFixed(1)}</span>
+        ${ghost("x", "关闭", 'onclick="document.getElementById(\'kgDetail\').innerHTML=\'\'"')}</div>
+      <div class="pb kg-cols">
+        <div><h3>关联文档（${docs.length}）</h3>${docs.length ? docs.map(d => `<div class="kdoc"><a href="javascript:viewDoc(${d.id})">${ic("file","sm")} ${esc(d.filename)}</a></div>`).join("") : `<span class="crumb">无</span>`}</div>
+        <div><h3>邻居实体（${nb.length}）</h3>${nb.length ? nb.map(n => `<div class="kdoc"><a href="javascript:openEntity(${n.id})">${ic("graph","sm")} ${esc(n.name)}</a> <span class="crumb">${Number(n.weight||0).toFixed(1)}</span></div>`).join("") : `<span class="crumb">无</span>`}</div>
+        <div><h3>相关知识（${kn.length}）</h3>${kn.length ? kn.map(k => `<div class="kdoc">${esc((k.content||"").slice(0,60))}</div>`).join("") : `<span class="crumb">无</span>`}</div>
+      </div></div></div>`;
+    host.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (e) {
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    host.innerHTML = `<div class="empty" style="color:var(--danger)">${esc(e.message)}</div>`;
+  }
+}
+
+async function redistillAll() {
+  const st = document.getElementById("kgStatus");
+  if (st) st.innerHTML = "提炼中…（后台队列）";
+  try {
+    const r = await api("/ai/redistill", {}, "POST");
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    if (st) st.innerHTML = `已提交 ${r.queued || 0} 篇文档重新提炼`;
+    setTimeout(loadKG, 1500);
+  } catch (e) {
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    if (st) st.innerHTML = `<span style="color:var(--danger)">${esc(e.message)}</span>`;
+  }
 }
 
 views.memory = async () => {
@@ -786,10 +899,20 @@ views.search = async () => {
 
 function renderResults(r, q) {
   const items = r.items || [];
-  if (!items.length) return `<div class="results-head">「${esc(q)}」无结果</div>` + emptyBox("换个关键词试试；中文按 trigram 匹配，英文不区分大小写");
+  const kn = r.knowledge || [];
+  if (!items.length && !kn.length) return `<div class="results-head">「${esc(q)}」无结果</div>` + emptyBox("换个关键词试试；中文按 trigram 匹配，英文不区分大小写");
   const hits = items.reduce((n, it) => n + (it.hits || []).length, 0);
   const colMap = state.colMap || {};
-  return `<div class="results-head"><b>${items.length}</b> 篇文档 · <b>${hits}</b> 个片段${r.tookMs != null ? ` · 用时 <b>${r.tookMs}</b> ms` : ""}${r.mode ? " · " + esc(r.mode) : ""}</div>` +
+  const knHtml = kn.length ? `
+    <div class="results-head"><b>${kn.length}</b> 条提炼知识 <span class="crumb">文档自动提炼 · 点击回溯原始文件</span></div>` +
+    kn.map(k => `
+      <div class="hit knowledge">
+        <div class="top"><div class="doc">${ic("bulb", "sm")} ${esc(k.title || (k.content || "").slice(0, 30))}</div>${k.collection_name ? `<span class="col">${esc(k.collection_name)}</span>` : ""}<span class="badge plain">提炼</span></div>
+        <div class="chunk"><pre>${highlight(k.snip || k.content || "", q)}</pre></div>
+        ${k.doc_filename ? `<div class="kdoc">原始文件：<a href="javascript:viewDoc(${k.doc_id})">${ic("file", "sm")} ${esc(k.doc_filename)}</a>${k.source_ref ? ` · ${esc(k.source_ref)}` : ""}</div>` : ""}
+      </div>`).join("") : "";
+  const docHtml = !items.length ? "" :
+    `<div class="results-head"><b>${items.length}</b> 篇文档 · <b>${hits}</b> 个片段${r.tookMs != null ? ` · 用时 <b>${r.tookMs}</b> ms` : ""}${r.mode ? " · " + esc(r.mode) : ""}</div>` +
     items.map(it => {
       const cn = it.collection_name || colMap[it.collectionId] || "";
       return `
@@ -798,6 +921,7 @@ function renderResults(r, q) {
         ${it.hits.map(h => `<div class="chunk"><span class="seq">#${h.seq}</span><pre>${highlight(h.text, q)}<span class="score">${Number(h.score).toFixed(2)}</span></pre></div>`).join("")}
       </div>`;
     }).join("");
+  return knHtml + docHtml;
 }
 
 views.settings = async () => {
@@ -1108,6 +1232,7 @@ async function render() {
     // pi-lens-ignore: no-inner-html-js, no-inner-html
     main.innerHTML = await views[state.view]();
     setupUpload();
+    if (state.view === "knowledge") loadKG();
   } catch(e) {
     // pi-lens-ignore: no-inner-html-js, no-inner-html
     main.innerHTML = `<div class="empty" style="color:var(--danger)">加载失败：${esc(e.message)}</div>`;

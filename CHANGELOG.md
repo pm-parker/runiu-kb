@@ -1,5 +1,24 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.9.0 — 2026-12-23
+### 新增：知识提炼 + 知识图谱 + 多目录批量建源（用户需求：选范围→自动提炼→AI 检索知识含原始文件→图谱）
+- **自动提炼** `distill.py`：文档就绪后队列自动触发（`ingest._distill`）；LLM 优先（配置 llmBaseUrl/llmModel 时），未配置降级启发式（中文 2~4 字滑窗词频 + 摘要句抽取）；产物入 `knowledge` 表（FTS5）+ `kg_nodes/kg_edges`
+- **知识检索** `GET /api/knowledge/search`：知识条目 FTS 检索，返回含 `doc_id`/`title` 关联原始文件；`GET /api/knowledge` 列表
+- **知识图谱** `GET /api/kg/graph`（top 节点+边）/ `GET /api/kg/entity/:id`（邻居 + 关联文档双路：边采样 ∪ 全文回溯）；前端「知识图谱」视图：纯前端力导向 SVG（300 轮迭代，节点大小=权重），点节点看实体详情并可回溯打开原始文档；一键「重新提炼全部」`POST /api/ai/redistill`
+- **多目录批量建源** `POST /api/batch/sources`：一次提交 ≤64 个路径（文件夹/存储池），逐个校验授权范围（越界路径 422）→ 建源 → 立即扫描入队
+- MCP：`kb.knowledge_search` / `kb.kg_query` / `kb.redistill`（+kb.search 默认附带 knowledge）；CLI：`knowledge` / `kg --entity` / `batch-add` / `redistill`
+### 修复（E2E 148 项抓出的真实 bug）
+- `kg_entity` 全文回溯路表名错（`chunks`→`document_chunks`）、字段名错（前端 srcId→src_id，图谱边一条都渲染不出来的根因）
+- `create_collection` 重名 UNIQUE 约束 500 → 幂等复用已有库
+- `delete_collection` 不依赖 FK CASCADE：显式级联删 11 张子表（老库无外键约束 + id 复用会把残留挂到新库）
+- 队列与清理并发竞争：`kg_upsert_node/edge` FK 失败静默丢弃（ collection 被并发删除时）；`_distill` 前查文档仍存在
+- `_init_schema` 撞 `database is locked` 直接崩死 → 指数退避重试 ×4（队列繁忙时 CLI/MCP 启动不再失败）
+- E2E `wait_ready` 轮询助手（队列并发=1 时固定 sleep 不稳）
+### 验证
+- 测试机 fnos-testbox E2E **148/148** + 红线 15/15 + 队列 lastError 干净（22 个 redistill 并发跑 0 failed）
+- 正式机 fnos-heiyu verify 15/15；生产机设备感知实测：AMD 8845HS + 780M + XDNA NPU 硬件在但 render 组不含包用户 → tier=cpu 正确降级并在 UI 解释权限原因
+- Playwright 真实渲染 9 视图 0 错误（图谱视图截图验证社区聚类结构合理）
+
 ## v0.8.0 — 2026-12-23
 ### 新增：检索体验对齐 Qsirch + 抓取源排除模式
 - **运算符检索** `fpk/app/query_parser.py`（新）：`size:>10mb` / `size:1mb-50mb`（KB/MB/GB，上下界）/ `name:关键词` / `extension:pdf` / `category:doc` + 相邻 OR + `-排除词`；全部编译为 FTS5 MATCH 片段（值白名单转义，注入安全），与语义检索融合链路兼容

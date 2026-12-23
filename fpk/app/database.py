@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -161,6 +161,55 @@ CREATE TABLE IF NOT EXISTS thread_messages (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_thread_messages_thread ON thread_messages(thread_id);
+CREATE TABLE IF NOT EXISTS knowledge (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  doc_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL DEFAULT 'summary',
+  title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  source_ref TEXT NOT NULL DEFAULT '',
+  score REAL NOT NULL DEFAULT 0,
+  engine TEXT NOT NULL DEFAULT 'heuristic',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_collection ON knowledge(collection_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_doc ON knowledge(doc_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+  title, content, content='knowledge', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS knowledge_ai AFTER INSERT ON knowledge BEGIN
+  INSERT INTO knowledge_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS knowledge_ad AFTER DELETE ON knowledge BEGIN
+  INSERT INTO knowledge_fts(knowledge_fts, rowid, title, content) VALUES ('delete', old.id, old.title, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS knowledge_au AFTER UPDATE ON knowledge BEGIN
+  INSERT INTO knowledge_fts(knowledge_fts, rowid, title, content) VALUES ('delete', old.id, old.title, old.content);
+  INSERT INTO knowledge_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
+END;
+CREATE TABLE IF NOT EXISTS kg_nodes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'term',
+  weight REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(collection_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_kg_nodes_collection ON kg_nodes(collection_id);
+CREATE TABLE IF NOT EXISTS kg_edges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  src_id INTEGER NOT NULL REFERENCES kg_nodes(id) ON DELETE CASCADE,
+  dst_id INTEGER NOT NULL REFERENCES kg_nodes(id) ON DELETE CASCADE,
+  weight REAL NOT NULL DEFAULT 0,
+  doc_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  UNIQUE(collection_id, src_id, dst_id)
+);
+CREATE INDEX IF NOT EXISTS idx_kg_edges_collection ON kg_edges(collection_id);
+CREATE INDEX IF NOT EXISTS idx_kg_edges_src ON kg_edges(src_id);
+CREATE INDEX IF NOT EXISTS idx_kg_edges_dst ON kg_edges(dst_id);
 """
 
 
@@ -195,14 +244,23 @@ class Database:
     def _init_schema(self):
         conn = self._conn()
         with self._write_lock:
-            conn.executescript(_SCHEMA)
-            self._migrate(conn)
-            conn.execute(
-                "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
-                (str(SCHEMA_VERSION),),
-            )
-            conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
-            conn.commit()
+            # busy_timeout 已在 __init__ 设 5s；executescript 含多条写语句，队列繁忙时可能仍超时 → 指数退避重试
+            for attempt in range(4):
+                try:
+                    conn.executescript(_SCHEMA)
+                    self._migrate(conn)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
+                        (str(SCHEMA_VERSION),),
+                    )
+                    conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
+                    conn.commit()
+                    return
+                except sqlite3.OperationalError:
+                    if attempt == 3:
+                        raise
+                    import time as _t
+                    _t.sleep(1.5 * (attempt + 1))
 
     @staticmethod
     def _lastrowid(cur) -> int:
@@ -251,6 +309,13 @@ class Database:
         # v0.8.0 抓取/目录源排除模式
         if "exclude_glob" not in scols:
             conn.execute("ALTER TABLE sources ADD COLUMN exclude_glob TEXT NOT NULL DEFAULT ''")
+        # v0.9.0 知识图谱：老库 _SCHEMA 里 CREATE TABLE IF NOT EXISTS 已覆盖新表，此处只需索引幂等重建
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_knowledge_collection ON knowledge(collection_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_knowledge_doc ON knowledge(doc_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_kg_nodes_collection ON kg_nodes(collection_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_collection ON kg_edges(collection_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_src ON kg_edges(src_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_dst ON kg_edges(dst_id)")
 
     # ---------------- collections ----------------
     def list_collections(self, uid: int = 0):
@@ -299,6 +364,10 @@ class Database:
     def create_collection(self, name: str, description: str = "", owner_uid: int = 0, visibility: str = "shared"):
         conn = self._conn()
         with self._write_lock:
+            # 重名时复用已有库（幂等；否则 UNIQUE 约束抛 500）
+            row = conn.execute("SELECT id FROM collections WHERE name = ?", (name.strip(),)).fetchone()
+            if row:
+                return int(row["id"])
             cur = conn.execute(
                 "INSERT INTO collections(name, description, owner_uid, visibility) VALUES (?, ?, ?, ?)",
                 (name.strip(), description.strip(), int(owner_uid), visibility),
@@ -330,8 +399,19 @@ class Database:
         return True
 
     def delete_collection(self, cid: int):
+        # 显式级联（不依赖 FK CASCADE：老库建表时无外键约束，且 id 复用会把残留挂到新库）
         conn = self._conn()
         with self._write_lock:
+            conn.execute("DELETE FROM kg_edges WHERE collection_id = ?", (cid,))
+            conn.execute("DELETE FROM kg_nodes WHERE collection_id = ?", (cid,))
+            conn.execute("DELETE FROM knowledge WHERE collection_id = ?", (cid,))
+            conn.execute("DELETE FROM document_chunks WHERE document_id IN (SELECT id FROM documents WHERE collection_id = ?)", (cid,))
+            conn.execute("DELETE FROM documents WHERE collection_id = ?", (cid,))
+            conn.execute("DELETE FROM memories WHERE collection_id = ?", (cid,))
+            conn.execute("DELETE FROM threads WHERE collection_id = ?", (cid,))
+            conn.execute("DELETE FROM sources WHERE collection_id = ?", (cid,))
+            conn.execute("DELETE FROM search_log WHERE collection_id = ?", (cid,))
+            conn.execute("DELETE FROM collection_members WHERE collection_id = ?", (cid,))
             conn.execute("DELETE FROM collections WHERE id = ?", (cid,))
             conn.commit()
 
@@ -1124,3 +1204,210 @@ class Database:
             conn.execute("UPDATE collections SET owner_uid = ? WHERE id = ?", (int(uid), cid))
             conn.commit()
             return conn.total_changes > 0
+
+    # ---------- v0.9.0 知识提炼与知识图谱 ----------
+
+    def knowledge_add(self, collection_id: int, content: str, title: str = "", kind: str = "summary",
+                      doc_id: "int | None" = None, source_ref: str = "", score: float = 0.0,
+                      engine: str = "heuristic") -> int:
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO knowledge(collection_id, doc_id, kind, title, content, source_ref, score, engine) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (int(collection_id), doc_id, kind, title, content, source_ref, float(score), engine),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def knowledge_delete_for_doc(self, doc_id: int) -> int:
+        """reparse/删除文档时清掉旧提炼，避免陈旧知识残留。"""
+        conn = self._conn()
+        with self._write_lock:
+            n = conn.execute("DELETE FROM knowledge WHERE doc_id = ?", (int(doc_id),)).rowcount
+            conn.commit()
+            return int(n or 0)
+
+    def knowledge_list(self, collection_id: "int | None" = None, kind: "str | None" = None,
+                       limit: int = 50, offset: int = 0, uid_scope: "list | None" = None):
+        conn = self._conn()
+        sql = ("SELECT k.*, d.filename AS doc_filename, c.name AS collection_name "
+               "FROM knowledge k LEFT JOIN documents d ON d.id = k.doc_id "
+               "LEFT JOIN collections c ON c.id = k.collection_id WHERE 1=1")
+        args: list = []
+        if uid_scope is not None:
+            if not uid_scope:
+                return []
+            sql += " AND k.collection_id IN (%s)" % ",".join("?" for _ in uid_scope)
+            args.extend(uid_scope)
+        if collection_id is not None:
+            sql += " AND k.collection_id = ?"
+            args.append(int(collection_id))
+        if kind:
+            sql += " AND k.kind = ?"
+            args.append(kind)
+        sql += " ORDER BY k.score DESC, k.id DESC LIMIT ? OFFSET ?"
+        args.extend([int(limit), int(offset)])
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    def knowledge_search(self, query: str, uid_scope: "list | None" = None, limit: int = 8):
+        """knowledge 检索：trigram FTS + 2 字词 LIKE 兼容（同 fts_search 策略）。"""
+        conn = self._conn()
+        if not query.strip():
+            return []
+        term = query.strip()
+        use_fts = len(term) >= 3
+        rows: list = []
+        if use_fts:
+            sql = ("SELECT k.id, k.collection_id, k.doc_id, k.kind, k.title, k.content, k.source_ref, k.score, "
+                   "d.filename AS doc_filename, c.name AS collection_name, "
+                   "snippet(knowledge_fts, 1, '『', '』', '…', 12) AS snip "
+                   "FROM knowledge_fts f JOIN knowledge k ON k.id = f.rowid "
+                   "LEFT JOIN documents d ON d.id = k.doc_id "
+                   "LEFT JOIN collections c ON c.id = k.collection_id "
+                   "WHERE knowledge_fts MATCH ?")
+            args: list = ['"%s"' % term.replace('"', '""')]
+            if uid_scope is not None:
+                if not uid_scope:
+                    return []
+                sql += " AND k.collection_id IN (%s)" % ",".join("?" for _ in uid_scope)
+                args.extend(uid_scope)
+            sql += " ORDER BY rank LIMIT ?"
+            args.append(int(limit))
+            try:
+                rows = [dict(r) for r in conn.execute(sql, args).fetchall()]
+            except Exception:  # noqa: BLE001 - 特殊字符降级 LIKE
+                rows = []
+        if not rows:
+            like = "%" + term.replace("%", "").replace("_", "") + "%"
+            sql = ("SELECT k.id, k.collection_id, k.doc_id, k.kind, k.title, k.content, k.source_ref, k.score, "
+                   "d.filename AS doc_filename, c.name AS collection_name, "
+                   "substr(k.content, max(1, instr(k.content, ?) - 10), 60) AS snip "
+                   "FROM knowledge k LEFT JOIN documents d ON d.id = k.doc_id "
+                   "LEFT JOIN collections c ON c.id = k.collection_id "
+                   "WHERE (k.content LIKE ? OR k.title LIKE ?)")
+            args = [term.replace("%", "").replace("_", ""), like, like]
+            if uid_scope is not None:
+                if not uid_scope:
+                    return []
+                sql += " AND k.collection_id IN (%s)" % ",".join("?" for _ in uid_scope)
+                args.extend(uid_scope)
+            sql += " ORDER BY k.score DESC, k.id DESC LIMIT ?"
+            args.append(int(limit))
+            rows = [dict(r) for r in conn.execute(sql, args).fetchall()]
+        return rows
+
+    def kg_upsert_node(self, collection_id: int, name: str, kind: str = "term", weight: float = 0.0) -> int:
+        conn = self._conn()
+        with self._write_lock:
+            try:
+                conn.execute(
+                    "INSERT INTO kg_nodes(collection_id, name, kind, weight) VALUES (?,?,?,?) "
+                    "ON CONFLICT(collection_id, name) DO UPDATE SET "
+                    "weight = weight + excluded.weight, kind = excluded.kind",
+                    (int(collection_id), name, kind, float(weight)),
+                )
+                conn.commit()
+            except sqlite3.IntegrityError:
+                # collection 已被并发删除：拒绝重建孤儿节点
+                conn.rollback()
+                return 0
+            row = conn.execute(
+                "SELECT id FROM kg_nodes WHERE collection_id = ? AND name = ?", (int(collection_id), name)
+            ).fetchone()
+            return int(row["id"] if row else 0)
+
+    def kg_upsert_edge(self, collection_id: int, src_id: int, dst_id: int, weight: float = 1.0,
+                       doc_id: "int | None" = None) -> None:
+        if int(src_id) == int(dst_id):
+            return
+        conn = self._conn()
+        with self._write_lock:
+            try:
+                conn.execute(
+                    "INSERT INTO kg_edges(collection_id, src_id, dst_id, weight, doc_id) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(collection_id, src_id, dst_id) DO UPDATE SET "
+                    "weight = weight + excluded.weight",
+                    (int(collection_id), int(src_id), int(dst_id), float(weight), doc_id),
+                )
+                conn.commit()
+            except sqlite3.IntegrityError:
+                # FK 失败 = 边指向的节点/文档已被并发删除（清理与队列竞争），丢弃该边
+                conn.rollback()
+
+    def kg_graph(self, collection_id: "int | None" = None, uid_scope: "list | None" = None,
+                 top: int = 60) -> dict:
+        """图谱视图：top 节点 + 它们之间的边（前端 SVG 渲染）。"""
+        conn = self._conn()
+        nsql = "SELECT id, collection_id, name, kind, weight FROM kg_nodes WHERE 1=1"
+        args: list = []
+        if uid_scope is not None:
+            if not uid_scope:
+                return {"nodes": [], "edges": []}
+            nsql += " AND collection_id IN (%s)" % ",".join("?" for _ in uid_scope)
+            args.extend(uid_scope)
+        if collection_id is not None:
+            nsql += " AND collection_id = ?"
+            args.append(int(collection_id))
+        nsql += " ORDER BY weight DESC LIMIT ?"
+        args.append(int(top))
+        nodes = [dict(r) for r in conn.execute(nsql, args).fetchall()]
+        if not nodes:
+            return {"nodes": [], "edges": []}
+        ids = [n["id"] for n in nodes]
+        idset = set(ids)
+        ph = ",".join("?" for _ in ids)
+        esql = f"SELECT id, collection_id, src_id, dst_id, weight, doc_id FROM kg_edges WHERE src_id IN ({ph}) AND dst_id IN ({ph}) ORDER BY weight DESC LIMIT 400"
+        edges = []
+        for r in conn.execute(esql, ids + ids).fetchall():
+            d = dict(r)
+            if d["src_id"] in idset and d["dst_id"] in idset:
+                edges.append(d)
+        return {"nodes": nodes, "edges": edges}
+
+    def kg_entity(self, node_id: int, uid_scope: "list | None" = None) -> "dict | None":
+        """实体详情：节点属性 + 邻居 + 关联 knowledge 与原始文档。
+        documents 取双路：边上的 doc_id（共现证据）∪ 该库内内容含实体名的文档（全文回溯，保证新建文档立即可见）。"""
+        conn = self._conn()
+        row = conn.execute("SELECT * FROM kg_nodes WHERE id = ?", (int(node_id),)).fetchone()
+        if not row:
+            return None
+        node = dict(row)
+        if uid_scope is not None and node["collection_id"] not in set(uid_scope):
+            return None
+        cid = node["collection_id"]
+        neighbors = conn.execute(
+            "SELECT n.id, n.name, n.kind, e.weight, e.doc_id FROM kg_edges e "
+            "JOIN kg_nodes n ON n.id = CASE WHEN e.src_id = ? THEN e.dst_id ELSE e.src_id END "
+            "WHERE (e.src_id = ? OR e.dst_id = ?) ORDER BY e.weight DESC LIMIT 24",
+            (node_id, node_id, node_id),
+        ).fetchall()
+        docs: dict[int, dict] = {}
+        for nb in neighbors:
+            did = nb["doc_id"]
+            if did and did not in docs:
+                drow = conn.execute(
+                    "SELECT id, filename, collection_id FROM documents WHERE id = ?", (did,)
+                ).fetchone()
+                if drow:
+                    docs[did] = dict(drow)
+        # 全文回溯路：库内内容含实体名的文档（限已就绪），与边采样取并集
+        for drow in conn.execute(
+            "SELECT d.id, d.filename, d.collection_id FROM documents d "
+            "JOIN document_chunks c ON c.document_id = d.id "
+            "WHERE d.collection_id = ? AND d.status = 'ready' AND c.text LIKE ? "
+            "ORDER BY d.id DESC LIMIT 12",
+            (cid, "%" + node["name"] + "%"),
+        ).fetchall():
+            did = drow["id"]
+            if did not in docs:
+                docs[did] = dict(drow)
+        krows = conn.execute(
+            "SELECT id, doc_id, kind, title, content, source_ref FROM knowledge "
+            "WHERE collection_id = ? AND (content LIKE ? OR title LIKE ?) ORDER BY score DESC LIMIT 10",
+            (cid, "%" + node["name"] + "%", "%" + node["name"] + "%"),
+        ).fetchall()
+        node["neighbors"] = [dict(n) for n in neighbors]
+        node["documents"] = list(docs.values())
+        node["knowledge"] = [dict(k) for k in krows]
+        return node

@@ -68,6 +68,8 @@ BUILTIN = {
     "keys", "values", "entries", "assign", "from", "now", "getTime", "toString", "valueOf",
     "arrayBuffer", "charCodeAt", "codePointAt", "padStart", "padEnd", "startsWith", "endsWith",
     "repeat", "flat", "flatMap", "some", "every", "sort", "reverse", "fill", "at",
+    # SVG transform 属性函数（非 JS 调用，属性字符串里的 fn(...)）
+    "translate", "scale", "rotate", "matrix", "skewX", "skewY",
 }
 
 problems = []

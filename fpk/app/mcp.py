@@ -28,7 +28,7 @@ APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.8.0"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.9.0"}
 
 TOOLS = [
     {
@@ -87,7 +87,7 @@ TOOLS = [
     },
     {
         "name": "kb.search",
-        "description": "全文检索（FTS5）+ 可选语义检索",
+        "description": "全文检索（FTS5）+ 可选语义检索；附带提炼的知识条目（含原始文件引用）",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -95,6 +95,7 @@ TOOLS = [
                 "collectionId": {"type": "integer", "description": "限定知识库（可选）"},
                 "limit": {"type": "integer", "description": "最大条数，默认 20"},
                 "semantic": {"type": "boolean", "description": "是否语义检索，默认 true"},
+                "includeKnowledge": {"type": "boolean", "description": "附带知识条目，默认 true"},
             },
             "required": ["query"],
         },
@@ -123,6 +124,36 @@ TOOLS = [
             "properties": {"documentId": {"type": "integer", "description": "文档 ID"}},
             "required": ["documentId"],
         },
+    },
+    {
+        "name": "kb.knowledge_search",
+        "description": "知识检索：在自动提炼的知识条目上做 FTS 检索，返回知识 + 关联的原始文档（doc_id/title）",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "检索词"},
+                "collectionId": {"type": "integer", "description": "限定知识库（可选）"},
+                "limit": {"type": "integer", "description": "最大条数，默认 10"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "kb.kg_query",
+        "description": "知识图谱查询：传 collectionId 返回节点/边概览；再传 entity（实体名）返回该实体的详情（关联文档/邻居/知识条目）",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "collectionId": {"type": "integer", "description": "知识库 ID"},
+                "entity": {"type": "string", "description": "实体名（可选，传则返回实体详情）"},
+            },
+            "required": ["collectionId"],
+        },
+    },
+    {
+        "name": "kb.redistill",
+        "description": "重新提炼全部知识库（解析器/提炼器升级后重跑；文档状态重入队列）",
+        "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "kb.list_sources",
@@ -400,10 +431,16 @@ def _handle_tool(db: Database, name: str, args: dict):
         doc["chunks"] = db.list_chunks(doc_id, limit=100)
         return doc
     if name == "kb.search":
-        return searchmod.search(db, args["query"],
-                                collection_id=int(args["collectionId"]) if args.get("collectionId") else None,
-                                limit=int(args.get("limit", 20)),
-                                semantic=bool(args.get("semantic", True)), uid=-1)
+        out = searchmod.search(db, args["query"],
+                               collection_id=int(args["collectionId"]) if args.get("collectionId") else None,
+                               limit=int(args.get("limit", 20)),
+                               semantic=bool(args.get("semantic", True)), uid=-1)
+        if args.get("includeKnowledge", True) and str(args["query"]).strip():
+            try:
+                out["knowledge"] = db.knowledge_search(str(args["query"]).strip(), uid_scope=None, limit=5)
+            except Exception:  # noqa: BLE001 - 知识路失败不影响检索
+                pass
+        return out
     if name == "kb.add_document":
         cid = int(args["collectionId"])
         if not db.get_collection(cid):
@@ -447,6 +484,33 @@ def _handle_tool(db: Database, name: str, args: dict):
         conn.execute("UPDATE documents SET note = ? WHERE id = ?", ("重新解析", doc_id))
         conn.commit()
         return {"documentId": doc_id, "status": "queued"}
+    if name == "kb.knowledge_search":
+        q = str(args.get("query") or "").strip()
+        if not q:
+            return {"error": "query 必填"}
+        cid = args.get("collectionId")
+        scope = [int(cid)] if cid else None
+        return {"items": db.knowledge_search(q, uid_scope=scope, limit=int(args.get("limit", 10)))}
+    if name == "kb.kg_query":
+        cid = int(args["collectionId"])
+        if not db.get_collection(cid):
+            return {"error": "知识库不存在", "collectionId": cid}
+        ent = str(args.get("entity") or "").strip()
+        if ent:
+            # 按实体名找节点（同库唯一），再取详情
+            g = db.kg_graph(collection_id=cid, uid_scope=None, top=500)
+            node = next((n for n in g["nodes"] if n["name"] == ent), None)
+            if not node:
+                return {"error": "实体不存在", "entity": ent, "collectionId": cid}
+            return db.kg_entity(node["id"], uid_scope=None)
+        return db.kg_graph(collection_id=cid, uid_scope=None, top=200)
+    if name == "kb.redistill":
+        n = 0
+        for c in db.list_collections():
+            for d in db.list_documents(collection_id=c["id"], limit=10000):
+                if int(d.get("chunk_count") or 0) > 0 and db.requeue_document(d["id"]):
+                    n += 1
+        return {"queued": n}
     if name in ("kb.list_sources", "kb.add_source", "kb.scan_source", "kb.fetch_url"):
         return _tool_sources(db, name, args)
     if "memory" in name or "memories" in name:

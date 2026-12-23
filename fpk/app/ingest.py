@@ -12,6 +12,7 @@ import traceback
 
 import ai_deps
 import chunker
+import distill
 import extractor
 import embedder
 import ocr
@@ -143,6 +144,8 @@ class IngestQueue:
                 except embedder.EmbedError:
                     pass  # 嵌入失败不影响关键词检索
             self.db.set_document_status(doc_id, "ready", error="", chunk_count=len(chunks), note=ocr_note)
+            # v0.9.0 知识提炼：入库成功后自动提炼（失败不影响文档状态）
+            self._distill(doc_id)
         except extractor.ExtractError as e:
             self.db.set_document_status(doc_id, "failed", error=str(e))
         except ocr.OcrError as e:
@@ -155,6 +158,15 @@ class IngestQueue:
     def _chunk_ids(self, doc_id: int) -> list:
         rows = self.db.list_chunks(doc_id, limit=100000)
         return [r["id"] for r in rows]
+
+    def _distill(self, doc_id: int):
+        """文档就绪后自动提炼知识 + 更新图谱（engine 自动选 LLM/启发式；任何失败静默）。"""
+        try:
+            if not self.db.get_document(doc_id):
+                return  # 文档已被删除（如 E2E 清理与队列并发），跳过避免 FK 失败
+            distill.distill_document_db(self.db, doc_id, self.db.get_setting)
+        except Exception:  # noqa: BLE001 - 提炼失败不影响入库
+            self.last_error = (self.last_error + "\n" + traceback.format_exc()[-300:])[-800:]
 
     def status(self) -> dict:
         """队列状态：queued/processing/ready/failed 计数 + 当前处理中 + 最近错误。"""

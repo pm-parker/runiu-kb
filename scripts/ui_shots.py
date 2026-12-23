@@ -138,7 +138,7 @@ def start_bridge(port):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
-VIEWS = ["overview", "collections", "documents", "search", "sources", "memory", "settings", "users"]
+VIEWS = ["overview", "collections", "documents", "search", "sources", "knowledge", "memory", "settings", "users"]
 
 def run(dark, out, port):
     _mkdir(out)

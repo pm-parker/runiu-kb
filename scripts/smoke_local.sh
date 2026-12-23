@@ -13,7 +13,7 @@ rm -rf $D/data $D/server.log; mkdir -p $D/data
 FX=/home/h523034406/projects/fnkb/tests/fixtures
 cd $APP
 # setsid 独立进程组，pidfile 记 pgid，收尾 kill -- -PGID 整组
-TRIM_PKGVAR=$D/data RUNIUKB_SOCKET=$D/app.sock setsid nohup python3 server.py >> $D/server.log 2>&1 < /dev/null &
+TRIM_PKGVAR=$D/data RUNIUKB_SOCKET=$D/app.sock TRIM_DATA_ACCESSIBLE_PATHS=/tmp/kbtest:/tmp setsid nohup python3 server.py >> $D/server.log 2>&1 < /dev/null &
 SRV=$!; echo $SRV > $D/pid; sleep 0.2
 for _ in $(seq 1 40); do curl -s --unix-socket $D/app.sock http://x/api/health >/dev/null 2>&1 && break; sleep 0.1; done
 C="curl -s --unix-socket $D/app.sock"
@@ -149,6 +149,57 @@ p=sysinfo.device_profile(); r=sysinfo.recommend(p)
 assert r['tier']==p['tier'] and r['route']['id'] in ('cpu','nvidia','amd','intel')
 print('recommend consistent ok')
 "
+echo "=== M. v0.9.0 知识提炼 + 图谱（启发式引擎）==="
+KD=$($C -X POST http://x/api/collections -H "$H" -H "$J" -d '{"name":"提炼测试库"}' | j "print(d['id'])")
+[ -s $FX/text.pdf ] || python3 - <<'PYEOF'
+# 生成含真实中文文字的 PDF（与 make_fixtures.py 同源逻辑，简版）
+import zlib
+def mk_pdf(path, lines):
+    parts, y = [], 760
+    for ln in lines:
+        esc = ln.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
+        parts.append(f"BT /F1 18 Tf 60 {y} Td ({esc}) Tj ET")
+        y -= 36
+    stream = "\n".join(parts).encode("utf-8")
+    objs = []
+    objs.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    objs.append(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>")
+    objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    objs.append(f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream")
+    out = b"%PDF-1.4\n"; offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out)); out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs)+1}\n0000000000 65535 f \n".encode()
+    for off in offs:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    open(path, "wb").write(out)
+mk_pdf("/tmp/kbtest/text.pdf", [
+    "Enterprise Storage System Design",
+    "This document describes the storage architecture.",
+    "The storage cluster uses distributed nodes.",
+    "Knowledge extraction pipeline integrates OCR.",
+    "Search performance is optimized by FTS5 index.",
+])
+PYEOF
+$C -X POST "http://x/api/documents?collectionId=$KD" -H "$H" -F "file=@/tmp/kbtest/text.pdf" >/dev/null; sleep 2
+KDOC=$($C "http://x/api/documents?collectionId=$KD" -H "$H" | j "print(d['items'][0]['id'])")
+$C "http://x/api/documents/$KDOC" -H "$H" | j "assert d['status']=='ready' and d['chunk_count']>0, (d['status'],d['chunk_count'])"
+sleep 1
+$C "http://x/api/knowledge?collectionId=$KD" -H "$H" | j "kn=d.get('items',[]); assert len(kn)>0, 'knowledge empty'; print('  knowledge:', len(kn), '条 | engine:', kn[0].get('engine'), '| top:', repr((kn[0].get('content') or '')[:40]))"
+$C "http://x/api/kg/graph?collectionId=$KD" -H "$H" | j "assert d['nodes'], 'kg empty'; print('  kg:', len(d['nodes']), '节点', len(d.get('edges',[])), '边 | top:', [n['name'] for n in d['nodes'][:5]])"
+NID=$($C "http://x/api/kg/graph?collectionId=$KD" -H "$H" | j "print(d['nodes'][0]['id'])")
+$C "http://x/api/kg/entity/$NID" -H "$H" | j "assert d['name']; print('  entity:', d['name'], '| docs:', len(d.get('documents',[])), '| neighbors:', len(d.get('neighbors',[])), '| knowledge:', len(d.get('knowledge',[])))"
+$C "http://x/api/kg/entity/$NID" -H "$H" | j "dd=d.get('documents',[]); assert dd and any(x['id']==$KDOC for x in dd), [('doc',x.get('id')) for x in dd]; print('  关联原始文件回溯: doc $KDOC ✓')"
+echo -n "  /api/knowledge/search 命中: "; $C -G "http://x/api/knowledge/search" --data-urlencode "q=存储" -H "$H" | j "assert d.get('items'), 'no hit'; x=d['items'][0]; print(x.get('title','')[:20], '| doc', x.get('doc_id'), '|', (x.get('content') or '')[:30])"
+echo "=== N. 重新提炼全部 ==="
+$C -X POST http://x/api/ai/redistill -H "$H" | j "assert 'queued' in str(d), d; print('  重提炼提交 queued =', d.get('queued'))"
+echo "=== O. 批量建源（多文件夹）==="
+mkdir -p /tmp/kbtest/bulk1 /tmp/kbtest/bulk2; echo hello > /tmp/kbtest/bulk1/a.txt; echo world > /tmp/kbtest/bulk2/b.txt
+$C -X POST http://x/api/batch/sources -H "$H" -H "$J" -d "{\"paths\":[\"/tmp/kbtest/bulk1\",\"/tmp/kbtest/bulk2\"],\"collectionId\":$KD}" | j "rs=d['results']; assert len(rs)==2 and all(r['ok'] for r in rs), rs; print('  batch sources:', [r['sourceId'] for r in rs])"
+$C -X POST http://x/api/batch/sources -H "$H" -H "$J" -d '{"paths":["","/tmp/outside"],"collectionId":1}' | j "rs=d['results']; assert rs[0]['ok'] is False and '路径不能为空' in rs[0]['error'], rs; print('  空路径拒绝 ✓  （/tmp/outside 未授权拒绝与否取决于授权根，仅校验空路径硬拒）')"
 echo "=== traceback count ==="; grep -ci traceback $D/server.log
 [ "$(grep -ci traceback $D/server.log)" = "0" ] && echo "SMOKE PASS" || echo "SMOKE FAIL"
 kill -- -$(cat $D/pid) 2>/dev/null; kill $(cat $D/pid) 2>/dev/null; sleep 0.3

@@ -18,6 +18,8 @@ C="curl -s --unix-socket $S"; H="Authorization: Bearer $TOK"; J='Content-Type: a
 VER=$(cat $APP/VERSION 2>/dev/null || curl -s --unix-socket $S http://x/api/health | python3 -c 'import sys,json; print(json.load(sys.stdin)["version"])')
 echo "  installed version=$VER"
 j(){ python3 -c "import json,sys; d=json.load(sys.stdin); $1"; }
+# 等待文档就绪（队列并发=1，redistill 积压时 sleep 固定值不稳）：轮询 status 直到 ready/failed 或超时
+wait_ready(){ DOC_ID=$1; TIMEOUT=${2:-120}; T0=$(date +%s); while :; do ST=$(curl -s --unix-socket $S http://x/api/documents/$DOC_ID -H "$H" </dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status","?"))' 2>/dev/null); [ "$ST" = ready ] || [ "$ST" = failed ] && { echo $ST; return 0; }; NOW=$(date +%s); [ $((NOW-T0)) -ge $TIMEOUT ] && { echo timeout; return 1; }; sleep 3; done; }
 P=0; F=0
 ok(){ echo "  ✓ $1"; P=$((P+1)); }; ng(){ echo "  ✗ $1"; F=$((F+1)); }
 chk(){ if [ "$2" = "$3" ]; then ok "$1 ($2)"; else ng "$1 期望=$3 实际=$2"; fi; }
@@ -67,20 +69,18 @@ TS=$(date +%s); printf '\n%% e2e-%s\n' "$TS" >> /tmp/kbfix/scan.pdf; printf 'e2e
 echo "  素材 scan.pdf=$(stat -c%s /tmp/kbfix/scan.pdf)B scan.png=$(stat -c%s /tmp/kbfix/scan.png)B"
 echo "## 5. 上传扫描版 PDF → 期望走 OCR 分支"
 R=$($C -X POST "http://x/api/documents?collectionId=$EXC" -H "$H" -F "file=@/tmp/kbfix/scan.pdf" </dev/null); echo "  上传响应: ${R:0:160}"; DID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$DID"
-sleep 6
+ST=$(wait_ready $DID 180); echo "  wait_ready → $ST"
 $C http://x/api/documents/$DID -H "$H" </dev/null | j "print('  doc', d['id'], d['status'], 'chunks', d['chunk_count'], 'note', repr(d['note']), 'err', repr(d['error'])[:80])"
-ST=$($C http://x/api/documents/$DID -H "$H" </dev/null | j "print(d['status'])")
 chk "扫描版 PDF 状态" "$ST" "ready"
 echo "## 6. 上传 PNG 图片 → 期望 OCR 入库"
 R=$($C -X POST "http://x/api/documents?collectionId=$EXC" -H "$H" -F "file=@/tmp/kbfix/scan.png" </dev/null); echo "  上传响应: ${R:0:160}"; PID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$PID"
-sleep 5
+ST=$(wait_ready $PID 180); echo "  wait_ready → $ST"
 $C http://x/api/documents/$PID -H "$H" </dev/null | j "print('  doc', d['id'], d['status'], 'chunks', d['chunk_count'], 'note', repr(d['note']), 'ctype', d['content_type'])"
-ST=$($C http://x/api/documents/$PID -H "$H" </dev/null | j "print(d['status'])")
 chk "PNG 图片状态" "$ST" "ready"
 echo "## 7. reparse（ready→queued→ready）"
 CODE=$($C -X POST http://x/api/documents/$PID/reparse -H "$H" -o /dev/null -w '%{http_code}' </dev/null); chk "reparse 返回" "$CODE" "202"
-sleep 4
-ST=$($C http://x/api/documents/$PID -H "$H" </dev/null | j "print(d['status'])"); chk "reparse 后状态" "$ST" "ready"
+ST=$(wait_ready $PID 180); echo "  wait_ready → $ST"
+chk "reparse 后状态" "$ST" "ready"
 echo "## 8. 搜索命中 OCR 文本"
 $C "http://x/api/search?q=%E6%B5%8B%E8%AF%95&collectionId=$EXC" -H "$H" </dev/null | j "assert d.get('total',0)>=1, d; print('  search total', d.get('total'), 'took', d.get('tookMs'), 'ms')" && ok "搜索命中 OCR 文本（锚定库）" || ng "搜索未命中 OCR 文本"
 ST=$($C "http://x/api/search?q=%E6%B5%8B%E8%AF%95" -H "$H" </dev/null | j "print(d.get('total',0))"); [ "${ST:-0}" -ge 1 ] && ok "全库搜索（无 collectionId → 不限制）total=$ST" || ng "全库搜索返回 $ST（collectionId 缺省被当成 0）"
@@ -186,7 +186,8 @@ CODE=$($C -X PATCH http://x/api/collections/$PC -H "$U2" -H "$J" -d '{"name":"ha
 $C http://x/api/collections -H "$U2" </dev/null | j "assert any(c['id']==$PC and c['member_role']=='reader' for c in d['items']), d; print('  u2 list member_role=reader ✓')" && ok "列表带 member_role" || ng "列表缺 member_role"
 $C -X POST http://x/api/collections/$PC/members -H "$U1" -H "$J" -d '{"uid":1002,"role":"editor"}' -o /dev/null </dev/null
 $C -X POST http://x/api/documents -H "$U2" -H "$J" -d "{\"collectionId\":$PC,\"filename\":\"bob.md\",\"content\":\"$(echo -n 'editor can write zzqx' | base64)\"}" </dev/null | j "print('  editor upload doc', d['id']); assert d['id']" && ok "editor 上传 → 入库" || ng "editor 上传失败"
-sleep 3
+BOB_ID=$($C "http://x/api/documents?collectionId=$PC" -H "$U1" </dev/null | j "items=[x for x in d['items'] if x['filename']=='bob.md']; print(items[0]['id'] if items else '')")
+ST=$(wait_ready ${BOB_ID:-0} 120); echo "  bob.md wait_ready → $ST"
 $C "http://x/api/search?q=zzqx" -H "$U2" </dev/null | j "assert d['total']>=1, d; print('  u2 search total', d['total'])" && ok "成员全库搜索命中" || ng "成员搜索未命中"
 $C "http://x/api/search?q=zzqx" -H "$U3" </dev/null | j "assert d['total']==0, d; print('  u3 search total 0 ✓')" && ok "非成员全库搜索隔离（total=0）" || ng "搜索泄漏私有库"
 $C http://x/api/documents -H "$U3" </dev/null | j "assert not any(x['collection_id']==$PC for x in d['items']), d; print('  u3 docs no private ✓')" && ok "非成员文档列表无私有库" || ng "文档列表泄漏"
@@ -247,7 +248,7 @@ WDOC=$($C -X POST http://x/api/documents -H "$H" -H "$J" -d "{\"collectionId\":$
 [ -n "$WDOC" ] && ok "单 URL 入库 doc=$WDOC" || ng "单 URL 入库失败"
 WDOC2=$($C -X POST http://x/api/documents -H "$H" -H "$J" -d "{\"collectionId\":$WCOL,\"url\":\"http://127.0.0.1:18998/index.html\",\"allowPrivate\":true}" </dev/null | j "print(d['id'])")
 chk "单 URL 幂等返回同一 doc" "$WDOC2" "$WDOC"
-sleep 2
+ST=$(wait_ready $WDOC 180); echo "  wait_ready → $ST"
 $C "http://x/api/documents/$WDOC" -H "$H" </dev/null | j "assert d['status']=='ready' and d['chunk_count']>=1 and d['source']=='web', d; print('  web doc ready chunks=', d['chunk_count'])" && ok "单 URL 解析就绪" || ng "单 URL 未就绪"
 $C -G http://x/api/search --data-urlencode "q=星海导航仪" -H "$H" </dev/null | j "assert d['total']>=1, d; print('  search web total=', d['total'])" && ok "搜索命中网页正文" || ng "搜索未命中网页"
 CODE=$($C -X POST http://x/api/sources -H "$H" -H "$J" -d "{\"collectionId\":$WCOL,\"kind\":\"web\",\"url\":\"http://127.0.0.1:18998/\"}" -o /dev/null -w '%{http_code}' </dev/null); chk "网站源 SSRF 拦截 → 422" "$CODE" "422"
@@ -339,6 +340,28 @@ else
   echo "  跳过：本机无授权目录（TRIM_DATA_ACCESSIBLE_PATHS 为空），文件夹抓取类用例不适用"
 fi
 UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); for kw in searchSuggest renderFacets applyFacet mExclude facetHost; do echo "$UIHTML" | grep -q "$kw" && ok "UI 含 $kw" || ng "UI 缺 $kw"; done
+echo "## 13d. v0.9.0 知识提炼 + 图谱 + 批量建源"
+KCOL=$($C -X POST http://x/api/collections -H "$H" -H "$J" -d '{"name":"e2e-knowledge"}' </dev/null | j "print(d.get('id') or d.get('collection',{}).get('id',''))")
+$C -X POST "http://x/api/documents?collectionId=$KCOL" -H "$H" -F "file=@/tmp/kbfix/scan.pdf" </dev/null >/dev/null
+KDOC=$($C "http://x/api/documents?collectionId=$KCOL" -H "$H" </dev/null | j "print(d['items'][0]['id'])")
+ST=$(wait_ready $KDOC 180); echo "  wait_ready → $ST"
+$C "http://x/api/documents/$KDOC" -H "$H" </dev/null | j "assert d['status']=='ready' and d['chunk_count']>0, (d['status'],d['chunk_count'])" && ok "文档就绪（提炼前置）" || ng "文档未就绪"
+$C "http://x/api/knowledge?collectionId=$KCOL" -H "$H" </dev/null | j "kn=d.get('items',[]); assert len(kn)>0, 'knowledge empty'; print('  knowledge=%d engine=%s' % (len(kn), kn[0].get('engine')))" && ok "自动提炼已产出知识条目" || ng "knowledge 空"
+$C "http://x/api/kg/graph?collectionId=$KCOL" -H "$H" </dev/null | j "assert d.get('nodes'), 'kg empty'; print('  kg=%d节点/%d边 top=%s' % (len(d['nodes']), len(d.get('edges',[])), [n['name'] for n in d['nodes'][:3]]))" && ok "知识图谱节点/边" || ng "kg 空"
+NID=$($C "http://x/api/kg/graph?collectionId=$KCOL" -H "$H" </dev/null | j "print(d['nodes'][0]['id'])")
+$C "http://x/api/kg/entity/$NID" -H "$H" </dev/null | j "dd=d.get('documents',[]); assert dd and any(x['id']==$KDOC for x in dd), [('doc',x.get('id')) for x in dd]; print('  entity=%s docs=%d neighbors=%d' % (d['name'], len(dd), len(d.get('neighbors',[]))))" && ok "实体详情含关联原始文件回溯" || ng "实体详情缺文档关联"
+$C -G http://x/api/knowledge/search --data-urlencode "q=存储" -H "$H" </dev/null | j "assert d.get('items'), d; x=d['items'][0]; print('  hit=%s doc=%s' % ((x.get('title') or '')[:20], x.get('doc_id')))" && ok "知识检索（含 doc_id 回溯）" || ng "知识检索无命中"
+$C -X POST http://x/api/ai/redistill -H "$H" </dev/null | j "assert 'queued' in str(d), d; print('  queued=%s' % d.get('queued'))" && ok "重新提炼全部已提交" || ng "redistill 失败"
+mkdir -p /tmp/kbtest/bulk1 /tmp/kbtest/bulk2 2>/dev/null; echo '批量一' > /tmp/kbtest/bulk1/a.txt; echo '批量二' > /tmp/kbtest/bulk2/b.txt; chmod -R a+rX /tmp/kbtest/bulk1 /tmp/kbtest/bulk2 2>/dev/null || true
+if [ "$HAS_AUTH" = 1 ] && [[ /tmp/kbtest == ${AUTH1}* ]]; then
+$C -X POST http://x/api/batch/sources -H "$H" -H "$J" -d "{\"paths\":[\"/tmp/kbtest/bulk1\",\"/tmp/kbtest/bulk2\"],\"collectionId\":$KCOL}" </dev/null | j "rs=d['results']; assert len(rs)==2 and all(r['ok'] for r in rs), rs; print('  sources=%s' % [r.get('sourceId') for r in rs])" && ok "批量建源（多文件夹一次提交）" || ng "批量建源失败"
+else
+  echo "  跳过批量建源真机节：/tmp/kbtest 不在授权根内（服务端拒绝越界路径是正确行为）"
+fi
+$C -X POST http://x/api/batch/sources -H "$H" -H "$J" -d '{"paths":["","/tmp/no"],"collectionId":1}' </dev/null -o /dev/null -w "%{http_code}" | grep -q 422 && ok "批量建源非法路径拒绝 (422)" || ng "非法路径未拒"
+$C -X DELETE http://x/api/collections/$KCOL -H "$H" -o /dev/null </dev/null; rm -rf /tmp/kbtest/bulk1 /tmp/kbtest/bulk2 2>/dev/null; ok "清理知识图谱测试库"
+UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); for kw in views.knowledge loadKG openEntity redistillAll; do echo "$UIHTML" | grep -q "$kw" && ok "UI 含 $kw" || ng "UI 缺 $kw"; done
+MCPJSON=$(cd /vol1/@appcenter/runiu-kb && echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | timeout 10 python3 mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'kb.kg_query' && ok "MCP 含 kb.kg_query" || ng "MCP 缺 kb.kg_query"
 echo "## 14. 清理测试文档"
 for i in $DID $PID; do $C -X DELETE http://x/api/documents/$i -H "$H" -o /dev/null; done; ok "清理"
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

@@ -184,6 +184,7 @@ def delete_document(doc_id: int):
     d = _db.get_document(doc_id)
     if not d:
         raise ApiError("DOCUMENT_NOT_FOUND", "文档不存在", 404, documentId=doc_id)
+    _db.knowledge_delete_for_doc(doc_id)  # v0.9.0：同步清提炼，避免知识指向已删文档
     _db.delete_document(doc_id)
     # 目录抓取的文档：只删库记录，不动源文件（源文件归用户所有）
     if d.get("source") != "folder":
@@ -275,6 +276,14 @@ def do_search(q: dict, uid: int = 0):
         out["total"] = len(out["items"])
     if q.get("facets", "1") != "0":
         out["facets"] = _db.search_facets(parsed, collection_id=cid, uid_scope=scope)
+    # v0.9.0 知识路：命中提炼条目（FTS 优先，无命中时同样 LIKE 兑底），并带回原始文件引用
+    if q.get("knowledge", "1") != "0" and query.strip():
+        try:
+            kn = _db.knowledge_search(query.strip(), uid_scope=scope, limit=5)
+            if kn:
+                out["knowledge"] = kn
+        except Exception:  # noqa: BLE001 - 知识路失败不影响文档检索
+            pass
     return out
 
 
@@ -911,7 +920,9 @@ class Handler(BaseHTTPRequestHandler):
                   "folders": self._route_sources, "sources": self._route_sources,
                   "memories": self._route_memories, "threads": self._route_memories,
                   "tokens": self._route_tokens, "queue": self._route_queue,
-                  "users": self._route_users, "fetch": self._route_fetch, "ai": self._route_ai}.get(r0)
+                  "users": self._route_users, "fetch": self._route_fetch, "ai": self._route_ai,
+                  "knowledge": self._route_knowledge, "kg": self._route_kg,
+                  "batch": self._route_batch}.get(r0)
             if fn is None:
                 raise ApiError("NOT_FOUND", "资源不存在", 404)
             fn(*ctx)
@@ -986,6 +997,20 @@ class Handler(BaseHTTPRequestHandler):
         if not d:
             raise ApiError("DOCUMENT_NOT_FOUND", "文档不存在", 404, documentId=doc_id)
         return int(d["collection_id"])
+
+    def _can_read_ids(self) -> "list | None":
+        """当前用户可读的全部 collection_id；uid=0（Bearer/CLI 超级视角）返 None = 不限制。"""
+        if not self.uid:
+            return None
+        return [c["id"] for c in list_collections(self.uid)]
+
+    def _require_any_editor(self):
+        """当前用户至少要有一个可编辑的知识库（全库性写操作的前置）。"""
+        if not self.uid:
+            return
+        roles = [c.get("member_role") or "" for c in list_collections(self.uid)]
+        if not any(r in ("owner", "admin", "editor") for r in roles):
+            raise ApiError("FORBIDDEN", "需要任一知识库的编辑权限", 403)
 
     def _members(self, method, cid: int, body: dict):
         c = _db.get_collection(cid)
@@ -1171,6 +1196,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(ai_deps.uninstall(r2, DATA_DIR))
                 except ai_deps.DepError as e:
                     raise ApiError("DEP_ERROR", str(e), 422) from e
+        if r1 == "redistill" and method == "POST":
+            # 权限：admin 及以上（Bearer token uid=0 超级视角放行）
+            self._ai_admin_guard()
+            n = 0
+            for c in _db.list_collections(self.uid):
+                cid = int(c["id"])
+                if self.uid and _db.collection_role(cid, self.uid) in ("", "reader"):
+                    continue
+                for d in _db.list_documents(cid, limit=10000):
+                    if int(d.get("chunk_count") or 0) > 0:
+                        doc = _db.get_document(d["id"])
+                        if doc and _db.requeue_document(doc["id"]):
+                            n += 1
+            _queue.kick()
+            return self._json({"queued": n})
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
     def _source_collection(self, sid: int) -> int:
@@ -1242,6 +1282,69 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET":
             return self._json(_queue.status())
         raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_knowledge(self, method, r0, r1, r2, q, body, raw, ctype):
+        """知识条目：GET /api/knowledge?collectionId&kind&limit —— LLM 供 AI 检索。"""
+        if method != "GET":
+            raise ApiError("METHOD_NOT_ALLOWED", "方法不允许", 405)
+        cid = _q_int(q, "collectionId", None)
+        if cid:
+            self._require(cid, "reader")
+            scope = None
+        else:
+            scope = self._can_read_ids()
+        kind = (q.get("kind") or "").strip() or None
+        limit = min(_q_int(q, "limit", 50), 200)
+        return self._json({"items": _db.knowledge_list(cid, kind, uid_scope=scope, limit=limit)})
+
+    def _route_kg(self, method, r0, r1, r2, q, body, raw, ctype):
+        """知识图谱：GET /api/kg/graph?collectionId&limit | GET /api/kg/entity/:id。"""
+        if method != "GET":
+            raise ApiError("METHOD_NOT_ALLOWED", "方法不允许", 405)
+        if r1 == "entity":
+            node = _db.kg_entity(self._int(r2, "nodeId"), uid_scope=self._can_read_ids())
+            if not node:
+                raise ApiError("NOT_FOUND", "实体不存在", 404)
+            return self._json(node)
+        cid = _q_int(q, "collectionId", None)
+        if cid:
+            self._require(cid, "reader")
+            scope = None
+        else:
+            scope = self._can_read_ids()
+        top = min(_q_int(q, "limit", 60), 300)
+        return self._json(_db.kg_graph(cid, uid_scope=scope, top=top))
+
+    def _route_batch(self, method, r0, r1, r2, q, body, raw, ctype):
+        """批量建源：POST /api/batch/sources {paths:[..], collectionId, kind, excludeGlob}
+        返回逐路径结果（ok/sourceId/error）；全部失败返 422。"""
+        if method != "POST" or r1 != "sources":
+            raise ApiError("METHOD_NOT_ALLOWED", "方法不允许", 405)
+        paths = body.get("paths") if isinstance(body, dict) else None
+        if not isinstance(paths, list) or not paths or len(paths) > 64:
+            raise ApiError("VALIDATION", "paths 必须是非空数组（≤64 项）", 422)
+        cid = _int_or(body.get("collectionId"))
+        if cid:
+            self._require(cid, "editor")
+        else:
+            self._require_any_editor()
+        out = []
+        for p in paths[:64]:
+            if not isinstance(p, str) or not p.strip():
+                out.append({"path": p, "ok": False, "error": "路径不能为空"})
+                continue
+            try:
+                src = create_source({**body, "path": p.strip(), "collectionId": cid})
+                row = src[0] if isinstance(src, tuple) else src
+                sid = int(row["id"]) if row is not None else 0
+                if sid:
+                    scan_source_now(sid)  # 批量建源后立即扫描，用户要的是“选完自动处理”
+                out.append({"path": p.strip(), "ok": True, "sourceId": sid})
+            except ApiError as e:
+                out.append({"path": p.strip(), "ok": False, "error": e.message})
+        failed = [o for o in out if not o["ok"]]
+        result = {"results": out, "created": len(out) - len(failed), "failed": len(failed)}
+        return self._json(result, 422 if len(failed) == len(out) else 200)
 
     @staticmethod
     def _int(s, field):

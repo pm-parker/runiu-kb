@@ -108,10 +108,31 @@ def main(argv: list[str]) -> int:
                                                            status=_arg(argv, "--status"), limit=_arg(argv, "--limit")))))
     elif cmd == "search":
         if len(argv) < 2:
-            print("用法: runiu-kb search QUERY [--limit N]", file=sys.stderr)
+            print("用法: runiu-kb search QUERY [--limit N] [--collection ID] [--no-knowledge]", file=sys.stderr)
             return 1
-        print(_fmt(_request("GET", "/api/search" + _qs(q=argv[1], limit=_arg(argv, "--limit", "20"),
-                                                           collectionId=_arg(argv, "--collection")))))
+        qs = _qs(q=argv[1], limit=_arg(argv, "--limit", "20"),
+                 collectionId=_arg(argv, "--collection"))
+        if "--no-knowledge" in argv:
+            qs += "&knowledge=0"
+        print(_fmt(_request("GET", "/api/search" + qs)))
+    elif cmd == "knowledge":
+        print(_fmt(_request("GET", "/api/knowledge" + _qs(collectionId=_arg(argv, "--collection"),
+                                                          kind=_arg(argv, "--kind"), limit=_arg(argv, "--limit", "50")))))
+    elif cmd == "kg":
+        ent = _arg(argv, "--entity")
+        if ent:
+            print(_fmt(_request("GET", "/api/kg/entity/" + ent)))
+        else:
+            print(_fmt(_request("GET", "/api/kg/graph" + _qs(collectionId=_arg(argv, "--collection"),
+                                                             limit=_arg(argv, "--limit", "60")))))
+    elif cmd == "batch-add":
+        paths = [a for a in argv[1:] if not a.startswith("--")]
+        if not paths:
+            print("用法: runiu-kb batch-add PATH [PATH...] --collection ID [--no-recursive]", file=sys.stderr)
+            return 1
+        print(_fmt(_request("POST", "/api/batch/sources",
+                            {"paths": paths, "collectionId": int(_arg(argv, "--collection", "1")),
+                             "recursive": "--no-recursive" not in argv})))
     elif cmd == "add":
         if len(argv) < 2:
             print("用法: runiu-kb add FILE [--collection ID]", file=sys.stderr)
@@ -141,6 +162,8 @@ def main(argv: list[str]) -> int:
             print("用法: runiu-kb reparse DOC_ID", file=sys.stderr)
             return 1
         print(_fmt(_request("POST", "/api/documents/%s/reparse" % int(argv[1]))))
+    elif cmd == "redistill":
+        print(_fmt(_request("POST", "/api/ai/redistill")))
     elif cmd == "folders":
         print(_fmt(_request("GET", "/api/folders")))
     elif cmd == "sources":
