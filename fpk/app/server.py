@@ -26,6 +26,7 @@ from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ai_deps  # noqa: E402
 import auth  # noqa: E402
 import crawler  # noqa: E402
 import embedder  # noqa: E402
@@ -33,6 +34,7 @@ import fnos_api  # noqa: E402
 import ingest  # noqa: E402
 import ocr  # noqa: E402
 import search as searchmod  # noqa: E402
+import sysinfo  # noqa: E402
 import webfetch  # noqa: E402
 from database import Database  # noqa: E402
 
@@ -275,6 +277,9 @@ def get_settings():
         "ocrBaseUrl": s.get("ocr_base_url", ""),
         "ocrApiKey": "***" if s.get("ocr_api_key") else "",
         "ocrEnabled": ocr.configured(_db.get_setting),
+        "ocrEngine": s.get("ocr_engine", ""),  # ''=自动链, 'remote'|'paddleocr-json'|'tesseract'
+        "aiMirrorPrefix": s.get("ai_mirror_prefix", ""),
+        "aiMirrorHosts": s.get("ai_mirror_hosts", ""),
     }
 
 
@@ -298,6 +303,18 @@ def put_settings(body: dict):
     if "ocrApiKey" in body:
         # 空字符串表示清除
         _db.set_setting("ocr_api_key", str(body.get("ocrApiKey") or "").strip())
+    if "ocrEngine" in body:
+        eng = str(body.get("ocrEngine") or "").strip()
+        if eng and eng not in ("remote", "paddleocr-json", "tesseract"):
+            raise ApiError("VALIDATION", "未知 OCR 引擎：%s" % eng, 422)
+        _db.set_setting("ocr_engine", eng)
+    if "aiMirrorPrefix" in body:
+        mp = str(body.get("aiMirrorPrefix") or "").strip().rstrip("/")
+        if mp and not mp.startswith("https://"):
+            raise ApiError("VALIDATION", "镜像前缀必须以 https:// 开头", 422)
+        _db.set_setting("ai_mirror_prefix", mp)
+    if "aiMirrorHosts" in body:
+        _db.set_setting("ai_mirror_hosts", str(body.get("aiMirrorHosts") or "").strip())
     return get_settings()
 
 
@@ -306,7 +323,34 @@ def test_embedding():
 
 
 def test_ocr():
-    return ocr.test_connection(_db.get_setting)
+    """按实际生效的 provider 链测试（远端优先，否则本地 CPU 引擎），与入库时走的链一致。"""
+    p = ai_deps.active_provider(_db.get_setting, DATA_DIR)
+    if not p:
+        return {"ok": False, "error": "未配置 OCR：请先设置远端服务地址，或在 AI 能力中心安装本地 CPU 引擎"}
+    out = p.test()
+    out.setdefault("engine", p.name)
+    return out
+
+
+def ai_device():
+    p = sysinfo.device_profile()
+    return {"profile": p, "recommend": sysinfo.recommend(p)}
+
+
+def _driver_list():
+    """/api/ai/deps 的 drivers：设备画像 catalog + 应用中心引导。"""
+    prof = sysinfo.device_profile()
+    out = []
+    for d in prof.get("driver_catalog", []):
+        g = ai_deps.DRIVER_GUIDE.get(d["id"], {})
+        out.append({"id": d["id"], "label": d["label"], "installed": d["installed"], "version": d.get("version", ""),
+                    "packages": d.get("packages", []), "appcenter": g.get("appcenter", ""), "needs": g.get("needs", "")})
+    return out
+
+
+def ai_deps_status():
+    return {"packages": ai_deps.status(DATA_DIR), "runtimes": ai_deps.local_runtimes(),
+            "providers": ai_deps.providers_status(_db.get_setting, DATA_DIR), "drivers": _driver_list()}
 
 
 # ------------------------------------------------------------------ v0.3.0 sources（授权目录抓取）
@@ -605,12 +649,15 @@ def sqlite_version() -> str:
 
 
 def fts5_available() -> bool:
+    """用独立内存连接探测，不碰业务库（避免与 ingest 线程抢锁导致误报 false）。"""
+    import sqlite3
     try:
-        conn = _db._conn()
-        conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS _fts5_probe USING fts5(x)")
-        conn.execute("DROP TABLE _fts5_probe")
-        conn.commit()
-        return True
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(x)")
+            return True
+        finally:
+            conn.close()
     except Exception:  # noqa: BLE001
         return False
 
@@ -827,7 +874,7 @@ class Handler(BaseHTTPRequestHandler):
                   "folders": self._route_sources, "sources": self._route_sources,
                   "memories": self._route_memories, "threads": self._route_memories,
                   "tokens": self._route_tokens, "queue": self._route_queue,
-                  "users": self._route_users, "fetch": self._route_fetch}.get(r0)
+                  "users": self._route_users, "fetch": self._route_fetch, "ai": self._route_ai}.get(r0)
             if fn is None:
                 raise ApiError("NOT_FOUND", "资源不存在", 404)
             fn(*ctx)
@@ -1028,6 +1075,51 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(get_settings())
             if method == "PUT":
                 return self._json(put_settings(body))
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _ai_admin_guard(self):
+        """AI 依赖安装/卸载需 admin+（Bearer token = 超级视角放行）。"""
+        if not self.uid:
+            return
+        u = _db.get_user(self.uid)
+        if not u or u.get("role") not in ("owner", "admin"):
+            raise ApiError("FORBIDDEN", "需要管理员权限管理 AI 依赖", 403)
+
+    def _route_ai(self, method, r0, r1, r2, q, body, raw, ctype):
+        """GET  /api/ai/device            设备画像
+           GET  /api/ai/recommend        路线推荐
+           GET  /api/ai/deps             用户态包 + 运行库 + 驱动清单 + provider 状态
+           POST /api/ai/deps/<name> {"action":"install"|"uninstall"}   （admin+）
+           POST /api/ai/ocr/test {"engine"?}                          真实识别一次
+        """
+        if r1 == "device" and method == "GET":
+            return self._json(ai_device())
+        if r1 == "recommend" and method == "GET":
+            return self._json(sysinfo.recommend(sysinfo.device_profile()))
+        if r1 == "ocr" and r2 == "test" and method == "POST":
+            name = str(body.get("engine") or "").strip()
+            provs = {p.name: p for p in ai_deps.build_chain(_db.get_setting, DATA_DIR)}
+            p = provs.get(name) if name else ai_deps.active_provider(_db.get_setting, DATA_DIR)
+            if not p or not p.available():
+                return self._json({"ok": False, "error": "引擎 %s 未就绪（未配置或未安装）" % (name or "自动")})
+            return self._json(p.test())
+        if r1 == "deps":
+            if not r2 and method == "GET":
+                return self._json(ai_deps_status())
+            if r2 and r2 not in ai_deps.PACKAGES:
+                raise ApiError("DEP_NOT_FOUND", "未知依赖：%s" % r2, 404)
+            if r2 and method == "GET":
+                return self._json(ai_deps.installed(r2, DATA_DIR))
+            if r2 and method == "POST" and body.get("action") in ("install", "uninstall"):
+                self._ai_admin_guard()
+                try:
+                    if body["action"] == "install":
+                        out = ai_deps.install(r2, DATA_DIR, ai_deps.extra_hosts_from_settings(_db.get_setting),
+                                              mirror_prefix=ai_deps.mirror_prefix_from_settings(_db.get_setting))
+                        return self._json(out)
+                    return self._json(ai_deps.uninstall(r2, DATA_DIR))
+                except ai_deps.DepError as e:
+                    raise ApiError("DEP_ERROR", str(e), 422) from e
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
     def _source_collection(self, sid: int) -> int:

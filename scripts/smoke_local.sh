@@ -118,6 +118,37 @@ $C "http://x/api/documents?collectionId=$OFF" -H "$H" | j "assert all(x['status'
 echo -n "  搜索 xlsx 共享字符串: "; $C -G http://x/api/search --data-urlencode "q=张三" -H "$H" | j "print('total', d['total'])"
 echo -n "  搜索 epub 正文: "; $C -G http://x/api/search --data-urlencode "q=第二章内容" -H "$H" | j "print('total', d['total'])"
 echo -n "  搜索 pptx 幻灯十: "; $C -G http://x/api/search --data-urlencode "q=幻灯十" -H "$H" | j "print('total', d['total'])"
+echo "=== L. v0.6.0 AI 能力中心（设备感知/推荐/依赖/引擎链）==="
+$C http://x/api/ai/device -H "$H" | j "p=d['profile']; r=d['recommend']; print('cpu:',p['cpu']['model'][:40],'| cores',p['cpu']['cores'],'| avx2',p['cpu']['avx2'],'| mem',p['mem_mb'],'MB'); print('gpus:',[(g['vendor'],g['name'],g['accessible']) for g in p['gpus']] or 'none','| tier:',p['tier'],'| virt:',p['virtualized']); print('libs:',p['libs']); print('ai_engine:',p['ai_engine']['installed'],'sock_acc',p['ai_engine']['socket_accessible']); print('recommend:',r['route']['id'],'| ocr:',r['route']['ocr'],'| embed:',r['route']['embed'],'| missing:',r['missing_drivers']); print('why:',r['why']); [print('  note:',n) for n in r['notes']]"
+$C http://x/api/ai/device -H "$H" | j "assert set(['cpu','mem_mb','gpus','tier','drivers','driver_catalog','libs','ai_engine','arch','virtualized'])<=set(d['profile']), 'PROFILE KEYS FAIL'; assert d['recommend']['route']['id'] in ('cpu','nvidia','amd','intel'), 'ROUTE FAIL'; print('device schema ok')"
+$C http://x/api/ai/recommend -H "$H" | j "print('recommend tier:',d['tier'],'route:',d['route']['id'])"
+$C http://x/api/ai/deps -H "$H" | j "print('packages:',[(x['name'],x['installed'],x['sha256_registered']) for x in d['packages']]); print('runtimes:',d['runtimes']); print('providers:',[(x['name'],x['kind'],x['available']) for x in d['providers']]); print('drivers:',[(x['label'],x['installed'],x['appcenter']) for x in d['drivers']])"
+$C http://x/api/ai/deps -H "$H" | j "assert len(d['drivers'])>=8 and all('appcenter' in x for x in d['drivers']), 'DRIVER CATALOG FAIL'; assert [x['name'] for x in d['providers']]==['remote','paddleocr-json','tesseract'], 'PROVIDER CHAIN FAIL'; print('deps schema ok')"
+$C http://x/api/ai/deps/paddleocr-json -H "$H" | j "print('pkg:',d['installed'],'ok',d['ok'],'path',d['path'])"
+echo "--- 未知包名 → 404 ---"; $C http://x/api/ai/deps/nope -H "$H" -w " [%{http_code}]"; echo
+echo "--- 引擎测试：未装的本地引擎 ---"; $C -X POST http://x/api/ai/ocr/test -H "$H" -H "$J" -d '{"engine":"paddleocr-json"}' | j "print('ok',d['ok'],'| err',d.get('error','')[:70])"
+echo "--- 引擎测试：远端（179:8008 已配）---"; $C -X POST http://x/api/ai/ocr/test -H "$H" -H "$J" -d '{"engine":"remote"}' | j "print('ok',d['ok'],'| model',repr(d.get('model','')),'| err',d.get('error','')[:60])"
+echo "--- 引擎测试：自动链（应命中 remote）---"; $C -X POST http://x/api/ai/ocr/test -H "$H" -H "$J" -d '{}' | j "print('ok',d['ok'],'| engine',d.get('engine',''),'| err',d.get('error','')[:60])"
+echo "--- settings：非法引擎 → 422 ---"; $C -X PUT http://x/api/settings -H "$H" -H "$J" -d '{"ocrEngine":"bogus"}' -w " [%{http_code}]"; echo
+echo "--- settings：镜像前缀非 https → 422 ---"; $C -X PUT http://x/api/settings -H "$H" -H "$J" -d '{"aiMirrorPrefix":"http://evil.com"}' -w " [%{http_code}]"; echo
+echo "--- settings：合法镜像 + 引擎 ---"; $C -X PUT http://x/api/settings -H "$H" -H "$J" -d '{"aiMirrorPrefix":"https://ghproxy.net","ocrEngine":""}' | j "print('ocrEngine',repr(d['ocrEngine']),'| mirror',repr(d['aiMirrorPrefix']))"
+$C -X PUT http://x/api/settings -H "$H" -H "$J" -d '{"aiMirrorPrefix":""}' >/dev/null
+echo "--- 下载源白名单（直连 python 断言）---"
+cd $APP && python3 -c "
+import ai_deps
+ok=0
+for url,should_pass in [('https://github.com/a/b',True),('https://objects.githubusercontent.com/x',True),('http://github.com/a',False),('https://evil.com/x',False),('https://github.com.evil.com/x',False),('https://ghproxy.net/https://github.com/a',False)]:
+    try:
+        ai_deps._check_url(url); passed=True
+    except ai_deps.DepError: passed=False
+    assert passed==should_pass, 'URL CHECK FAIL: %s expected %s' % (url, should_pass)
+    ok+=1
+print('url whitelist ok (%d cases)' % ok)
+import sysinfo
+p=sysinfo.device_profile(); r=sysinfo.recommend(p)
+assert r['tier']==p['tier'] and r['route']['id'] in ('cpu','nvidia','amd','intel')
+print('recommend consistent ok')
+"
 echo "=== traceback count ==="; grep -ci traceback $D/server.log
 [ "$(grep -ci traceback $D/server.log)" = "0" ] && echo "SMOKE PASS" || echo "SMOKE FAIL"
 kill -- -$(cat $D/pid) 2>/dev/null; kill $(cat $D/pid) 2>/dev/null; sleep 0.3

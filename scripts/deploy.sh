@@ -113,8 +113,8 @@ fi
 export FNOS_USER="${FNOS_USER:-$FNOS_USER_DEFAULT}"
 : "${FNOS_PASSWORD:?需要环境变量 FNOS_PASSWORD（飞牛登录密码），或提供 $FNOS_PW_FILE}"
 PC="ssh -o ConnectTimeout=8 -o BatchMode=yes $(awk -v h="$TGT" '$1=="Host"{c=($2==h)} c&&$1=="ProxyJump"{print $2; exit}' ~/.ssh/config) -W $(awk -v h="$TGT" '$1=="Host"{c=($2==h)} c&&$1=="HostName"{print $2; exit}' ~/.ssh/config):22"
-scp -o BatchMode=yes -o ProxyCommand="$PC" "$OUT" "$TGT:/tmp/$NAME-$VER.fpk"
-scp -o BatchMode=yes -o ProxyCommand="$PC" "$ROOT/scripts/upgrade-fpk.py" "$ROOT/scripts/install-fpk.py" "$ROOT/scripts/fnos_rpc.py" "$TGT:~/rpc111/"
+scp -O -o BatchMode=yes -o ProxyCommand="$PC" "$OUT" "$TGT:~/$NAME-$VER.fpk" 2>/dev/null || scp -o BatchMode=yes -o ProxyCommand="$PC" "$OUT" "$TGT:~/$NAME-$VER.fpk"
+scp -O -o BatchMode=yes -o ProxyCommand="$PC" "$ROOT/scripts/upgrade-fpk.py" "$ROOT/scripts/install-fpk.py" "$ROOT/scripts/fnos_rpc.py" "$TGT:~/rpc111/" 2>/dev/null || scp -o BatchMode=yes -o ProxyCommand="$PC" "$ROOT/scripts/upgrade-fpk.py" "$ROOT/scripts/install-fpk.py" "$ROOT/scripts/fnos_rpc.py" "$TGT:~/rpc111/"
 # 已装过 → upgrade；未装过 → install。密码经 stdin 传入，不进命令行
 INSTALLED="$(ssh -o BatchMode=yes "$TGT" "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=\$(cat) python3 -c '
 from fnos_rpc import Client
@@ -125,7 +125,7 @@ print(\"yes\" if \"runiu-kb\" in apps else \"no\")
 ' 2>/dev/null | tail -1" <<< "$FNOS_PASSWORD")"
 echo "installed check: $INSTALLED"
 if [ "$INSTALLED" = "yes" ]; then
-  ssh -o BatchMode=yes "$TGT" "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=\$(cat) python3 upgrade-fpk.py /tmp/$NAME-$VER.fpk 2>&1 | tail -25" <<< "$FNOS_PASSWORD"
+  ssh -o BatchMode=yes "$TGT" "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=\$(cat) python3 upgrade-fpk.py ~/$NAME-$VER.fpk 2>&1 | tail -25" <<< "$FNOS_PASSWORD"
 else
-  ssh -o BatchMode=yes "$TGT" "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=\$(cat) python3 install-fpk.py /tmp/$NAME-$VER.fpk 2>&1 | tail -30" <<< "$FNOS_PASSWORD"
+  ssh -o BatchMode=yes "$TGT" "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=\$(cat) python3 install-fpk.py ~/$NAME-$VER.fpk 2>&1 | tail -30" <<< "$FNOS_PASSWORD"
 fi

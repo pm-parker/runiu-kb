@@ -268,3 +268,42 @@ GET  /api/status                    # 运行状态（队列、解析进度）
 - 图片文件（png/jpg/bmp/tiff/webp）：ingest 先判 `is_image`，**不经 extractor**（避免 latin-1 兜底把二进制噪声当文本）直送 OCR，note `图片 OCR`。
 - 未配 OCR 时：扫描版/图片置 failed 并给明确文案「请在设置里填写 ocr_base_url」，不留半成品 chunk。
 - 降权跑 CLI/MCP 的测试辅助：`scripts/as_appuser.py`（root 下 `preexec_fn` setgid/setuid，不依赖 sudo -u/runuser/setpriv——测试机 sudoers 不允许 root 再 sudo）。
+
+### v0.6.0 AI 能力中心（设备感知推荐 + 驱动/依赖安装入口）
+
+#### 背景（用户 m03191 需求）
+飞牛应用中心「驱动 / AI 引擎」页有：AMD ROCm 7.2、飞牛AI引擎(AMD MIGraphX)、AMD-Container-Toolkit、NVIDIA CUDA Runtime、NVIDIA Container Toolkit、open-vm-tools 等。用户要求：软件内提供这些依赖的安装入口，结合当前设备信息推荐；并提供 CPU 方案下的 OCR。
+
+#### 实证（测试机 fnos-testbox，root 实测 2026-12-23）
+- **硬件**：AMD Ryzen 7 PRO 8845HS + Radeon 780M iGPU，AVX512F，无 `/dev/kfd`、无 NVIDIA；`/dev/dri/renderD128` `crw-rw---- root:render`，**render 组空**。
+- **ai_manager**（飞牛 AI 引擎，Go 二进制 28MB，root 运行）：三硬件后端 NVIDIA CUDA（驱动 580/610）/ **AMD MIGraphX + ROCm 7.21** / Intel OpenVINO，另 rk3588 NPU / Ryzen AI XDNA / Qualcomm QNN；模型 `txt2vec_medium`（文本向量化）、`img2vec`、`det_model/rec_model`（OCR）。**对外只有 root-only unix socket**（`/var/run/ai_manager_system.sock`、`_internal.sock`），第三方应用无权调用。
+- **系统库**：OpenCV 4.6（core/imgproc/imgcodecs）有；**onnxruntime / tesseract / pdftotext 均无**；Python 3.11 标准库可用。
+- **结论**：①第三方应用不能用「飞牛 AI 引擎」的 OCR/向量化，只能做安装入口引导；②GPU 路线在这台机器（iGPU + 无 kfd）跑不起来；③**CPU 路线是默认**，GPU 是可选加速。
+
+#### 方案：三层能力中心
+
+**第一层：设备感知（`fpk/app/sysinfo.py`）**
+- 纯标准库采集：`/proc/cpuinfo`（型号、核数、AVX2/AVX512）、`/proc/meminfo`、`ls /dev/dri /dev/kfd /dev/nvidia*`、`lscpu` 无需 root；读 `/usr/trim/` 下的驱动包名/版本（`dpkg -l` 仅列名匹配 `amd.rocm|migraphx|nvidia-runtime|cuda-|openvino`）。
+- 输出结构化 `device_profile`：`{cpu:{vendor, model, cores, avx2, avx512}, mem_mb, gpu:[{vendor: amd|nvidia|intel, name, device_node, accessible}], ai_engine:{installed, backends}, opencv: bool}`。
+- **推荐矩阵**：
+  | 设备 | OCR 推荐 | 向量化推荐 | 说明 |
+  |------|---------|-----------|------|
+  | 无 GPU / iGPU 不可达 | **CPU：PaddleOCR-json 或 RapidOCR（onnxruntime CPU）** | CPU：`txt2vec` 走远端服务或 `gguf` 小模型 | 默认路线，本机实测场景 |
+  | NVIDIA 独显 + CUDA Runtime | 飞牛 AI 引擎（需用户确认开放网关）或自建 PaddleOCR GPU | 同左 | 最高吞吐 |
+  | AMD 独显 + ROCm/MIGraphX | 同上 | 同左 | 需 `/dev/kfd` 可达 |
+  | Intel iGPU + OpenVINO | OpenVINO PP-OCR | OpenVINO bge | 需 render 组权限 |
+  | 任意 + 远端 OCR/embedding 已配 | 沿用远端 | 沿用远端 | v0.2.0/v0.1.1 已有 |
+
+**第二层：依赖安装入口（`/api/ai/deps`）**
+- **不自己下载/安装驱动**（飞牛红线：不写系统目录、非 root），而是：①检测已装 → ②未装时给出**应用中心深链** `trim://appcenter/driver/<pkg>` 与「复制包名」按钮；②对**纯用户态**依赖（PaddleOCR-json 发行包 = onnxruntime + 模型，解压即用，无需 root）提供「一键安装到 `$TRIM_PKGVAR/ai/`」：后端 `POST /api/ai/deps/install {name}` 从 GitHub Releases 下载校验 sha256 → 解压到应用数据目录 → 落盘 `installed.json`。③运行中检测：`POST /api/ai/deps/{name}/test` 返回延迟/识别样例。
+
+**第三层：运行时抽象（`fpk/app/ocr_runtime.py`，接口化）**
+- 统一 `OCRProvider` 接口：`available() / ocr_image(bytes, lang) -> text`。实现：`RemoteOCR`（v0.2.0 已有，PaddleX 兼容）、`LocalPaddleJson`（子进程调 `$TRIM_PKGVAR/ai/paddleocr-json/`，stdout JSON）、`LocalTesseract`（若系统有，`pytesseract` 不引入，直接子进程）。
+- 嵌入向量同样抽象 `EmbedProvider`：`RemoteEmbed`（OpenAI 兼容，已有）、`LocalGGUF`（预留）。
+- 设置页「AI 能力中心」：设备卡（CPU/内存/GPU/AI 引擎/OpenCV）+ 推荐路线卡 + 各能力当前状态（远端/本地/未配置）+ 安装入口与测试按钮。
+
+#### 为何不直接调 ai_manager
+- socket root-only（0660 root:root 实测），第三方包无权；即便同机也是跨应用边界，飞牛官方未开放。提供「安装入口 + 推荐」而非「替代」，与平台职责对齐。
+
+#### 里程碑
+- v0.6.0：sysinfo.py + 设备感知 + 依赖检测/安装入口（用户态包）+ OCRProvider 抽象 + 本地 PaddleOCR-json CPU provider + 设置页 AI 能力中心 + E2E（检测准确性 / SSRF 防护下载 / 推荐矩阵逻辑单测）。

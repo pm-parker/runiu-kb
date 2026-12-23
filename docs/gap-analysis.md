@@ -1,7 +1,7 @@
 # 儒牛知识库 vs 喵喵知识库 · 差距分析
 
 > 目标软件指纹来源：懒猫商店详情页 + `meowkb.pcfast.heiyu.space` 实测探测（源码本机不可达）。
-> 当前版本：runiu-kb v0.5.1（测试机 fnos-testbox + 正式机 fnos-heiyu 均 running）。
+> 当前版本：runiu-kb v0.6.0（测试机 fnos-testbox running；正式机 fnos-heiyu 待部署）。
 
 ## 一、能力对照总表
 
@@ -80,3 +80,30 @@
 | 上传类型扩展（pptx/xlsx/epub） | ✅ **已补齐**（纯标准库 zipfile+XML 零依赖）；旧 `.doc` 二进制 OLE 格式需外部工具，按纯标准库红线暂不纳 | **v0.5.0** |
 
 **结论**：喵喵知识库全部规划项已收口。儒牛知识库实现全功能对齐，并在**语义检索、CLI、Skill、团队权限、网站 BFS 抓取、飞牛原生零特权**六项反超。唯一未覆盖项为旧版 `.doc`（OLE2 二进制）与「联动外部搜索引擎」（飞牛侧暂无内置搜索中台）。
+
+---
+
+## 六、v0.6.0 AI 能力中心（2026-12-23 交付）
+
+> 需求来源：用户看到飞牛应用中心「驱动 / AI 引擎」页（AMD ROCm 7.2、飞牛AI引擎(AMD MIGraphX)、NVIDIA CUDA Runtime 等），要求「软件内提供驱动/依赖的安装入口，并结合设备信息来推荐；另需 CPU 可用的 OCR 方案」。
+
+### 平台能力边界（真机实证）
+- 飞牛 AI 引擎 `ai_manager` **只对 root 开放 unix socket**（OCR det/rec 模型、txt2vec 向量化都在里面），第三方应用无权调用 → 只能做「安装入口 + 引导」，不能做「替代」
+- 测试机实况：AMD 8845HS + 780M iGPU 但 **`/dev/dri` render 组空、无 `/dev/kfd`** → GPU 路线在这类机器跑不起来，**CPU 是默认路线**
+- 系统无 onnxruntime / tesseract；有 OpenCV 4.6
+
+### 落地方案（三层）
+| 层 | 实现 | 性质 |
+|----|------|------|
+| 设备感知 | `sysinfo.py`：CPU/AVX/内存/GPU 可达性/AI 引擎/驱动包 → `tier`（nvidia/amd/intel/cpu） | 纯标准库 |
+| 依赖入口 | `GET/POST /api/ai/deps`：系统驱动 = 检测 + 应用中心深链；用户态包 = https+白名单+sha256 一键装到 `$TRIM_PKGVAR/ai/` | 非 root、不写系统目录 |
+| 本地 OCR | `ai_deps.PaddleJsonProvider`：PaddleOCR-json 子进程，`-port -1` 零端口，`LD_LIBRARY_PATH` 用户态加载 | **包用户身份运行** |
+
+### 实测数据（测试机，以 `runiu-kb` 包用户身份）
+- 安装：GitHub 124MB，sha256 校验通过，`installed ok=True version=1.4.1`
+- 识别：中文 4/4 行全对，置信度 0.90~0.98
+- 速度：**1.1 秒/页**（含初始化 0.48s；纯推理约 0.6s/页）
+- 扫描版 PDF 2 页 → 入库 `ready chunks=2` → 搜索命中
+
+### 与喵喵对照
+喵喵的 OCR 走懒猫平台托管的远端 PaddleX 服务（用户零配置但有网络依赖）。儒牛现在提供**三级降级链**：远端（用户自配）→ 本地 CPU 引擎（一键装、离线可用）→ tesseract（系统有则用），并把 GPU 路线作为可选加速——在**无 GPU / 内网离线**场景下可用性反超。

@@ -10,6 +10,7 @@ import threading
 import time
 import traceback
 
+import ai_deps
 import chunker
 import extractor
 import embedder
@@ -100,27 +101,31 @@ class IngestQueue:
                 data = f.read()
             ctype = doc.get("content_type") or ""
             ocr_note = ""
+            sg = self.db.get_setting
+            ocr_ok = ai_deps.configured_any(sg, self.data_dir)
+            eng = (ai_deps.active_provider(sg, self.data_dir) or None)
+            eng_name = eng.name if eng else ""
             is_img = ocr.is_image(doc["filename"], ctype)
-            if is_img and not ocr.configured(self.db.get_setting):
-                self.db.set_document_status(doc_id, "failed", error="图片文件需要 OCR：请在设置里填写 ocr_base_url")
+            if is_img and not ocr_ok:
+                self.db.set_document_status(doc_id, "failed", error="图片文件需要 OCR：请在「设置 → AI 能力中心」配置远端 OCR 或安装本地引擎")
                 return
             if is_img:
-                # 图片文件：原样送远端 OCR（不走文本提取，避免二进制噪声入库）
+                # 图片文件：原样送 OCR（不走文本提取，避免二进制噪声入库）
                 mime = ocr.IMAGE_MIME.get(os.path.splitext(doc["filename"].lower())[1], ctype or "image/png")
-                text, needs_ocr = ocr.ocr_image(data, mime, self.db.get_setting), False
-                ocr_note = "图片 OCR"
+                text, needs_ocr = ai_deps.ocr_image_any(data, mime, sg, self.data_dir), False
+                ocr_note = "图片 OCR（%s）" % eng_name
             else:
                 text, needs_ocr = extractor.extract(data, doc["filename"], ctype)
-            if not text.strip() and needs_ocr and ocr.configured(self.db.get_setting):
+            if not text.strip() and needs_ocr and ocr_ok:
                 # 扫描版 PDF：提取内嵌图片逐页 OCR
-                text, done, total = ocr.ocr_pdf(data, self.db.get_setting)
-                ocr_note = "扫描版 OCR %d/%d 页" % (done, total)
+                text, done, total = ai_deps.ocr_pdf_any(data, sg, self.data_dir)
+                ocr_note = "扫描版 OCR %d/%d 页（%s）" % (done, total, eng_name)
                 if not text.strip():
                     self.db.set_document_status(doc_id, "failed", error="扫描版 PDF OCR 未识别到文字（%d 页）" % total)
                     return
             if not text.strip():
                 if needs_ocr:
-                    self.db.set_document_status(doc_id, "failed", error="扫描版 PDF（图片型）：未配置 OCR 服务，请在设置里填写 ocr_base_url")
+                    self.db.set_document_status(doc_id, "failed", error="扫描版 PDF（图片型）：未配置 OCR，请在「设置 → AI 能力中心」配置远端服务或安装本地引擎")
                 else:
                     self.db.set_document_status(doc_id, "failed", error="未提取到文本")
                 return

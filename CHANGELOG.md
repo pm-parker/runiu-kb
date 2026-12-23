@@ -1,5 +1,22 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.6.0 — 2026-12-23
+### 新增：AI 能力中心（设备感知推荐 + 驱动/依赖安装入口 + 本地 CPU OCR）
+- **设备感知** `fpk/app/sysinfo.py`：纯标准库采集 CPU（型号/核数/AVX2/AVX512）、内存、GPU（`/dev/dri` `/dev/kfd` `/dev/nvidia*` 可达性）、飞牛 AI 引擎与驱动包已装清单、OpenCV 运行时；输出 `device_profile` + 分级 `tier`（nvidia/amd/intel/cpu）
+- **路线推荐** `GET /api/ai/recommend`：按 tier 给 OCR / 向量化 / 驱动清单；实测测试机（AMD 8845HS + 780M iGPU 不可达）→ `route=cpu ocr=paddle_json embed=remote`
+- **依赖安装入口** `GET/POST /api/ai/deps`：①系统驱动类只检测 + 应用中心深链 `trim://appcenter/driver/<pkg>`（不写系统目录、非 root）；②纯用户态包一键安装到 `$TRIM_PKGVAR/ai/<name>/`：https + 主机白名单 + sha256 强校验 + 原子替换；③引擎测试 `POST /api/ai/ocr/test` 返回延迟/行数/样本
+- **本地 CPU OCR** `ai_deps.PaddleJsonProvider`：子进程调 PaddleOCR-json（gflags `-port -1` 单次模式、`-use_gpu=false`、`LD_LIBRARY_PATH=<pkg>/lib`、`cwd=<pkg>`），**以包用户非 root 运行、零端口**；识别 JSON 畸形时 text 保留、score/坐标降级 0 不让整页失败
+- **provider 链** `ai_deps.active_provider()`：远端（用户配的 ocrBaseUrl）→ 本地 paddle-json → tesseract；入库 `ingest.py` 与设置页「测试」按钮走同一条链
+- 设置页「AI 能力中心」：设备卡 / 推荐路线卡 / 依赖状态（已装·版本·测试）/ 驱动清单（已装 vs 未装 + 应用中心入口）
+- MCP 新增 `kb.ai_status`；CLI 新增 `ai`、`ai install <pkg>`、`ai test`；SKILL.md 同步
+### 修复
+- FTS5 可用性探针改为独立内存连接：旧探针在业务库连接上 CREATE/DROP，与 ingest 线程抢锁失败被 `except` 吞掉 → 误报 `fts5:false`
+- `PaddleJsonProvider._threads()` 后孤立 `return out` 死代码（会让线程数返 None）
+- 设置页 OCR「测试」原本只测远端，本地引擎装好仍报未配置 → 改走 provider 链并返回真实样本
+### 验证
+- 测试机 fnos-testbox 真机 E2E **121/121**（§13 新增：设备画像 / 路线推荐 / 依赖清单 / 未知依赖 404 / 非法 action / 非管理员 403 / **真实下载安装 124MB+sha256** / **本地引擎真实识别** / **扫描版 PDF 经本地 CPU OCR 入库** / 搜索命中）
+- 实测中文识别 4/4 行全对（score 0.90~0.98），**1.1s/页**（含初始化 0.48s）
+
 ## v0.5.1 — 2026-12-22
 ### 新增
 - **真实渲染门禁** `scripts/ui_shots.py`：playwright 逐视图真实渲染（8 视图 + pageerror/console.error 断言 + 截图），TCP 桥接 unix socket、自管 server 生命周期。v0.4.1 全黑事故的根治——字符串 grep 门禁永远发现不了 render 缺失/运行时异常
