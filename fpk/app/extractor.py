@@ -300,6 +300,12 @@ def _extract_pdf(data: bytes) -> str:
     for _num, (_gen, body) in objs.items():
         if b"stream" not in body:
             continue
+        # 图片流（JPEG/JPX/CCITT/FlateImage）的二进制熵数据里会碰巧出现 Tj/TJ 字节，
+        # 对几 MB 垃圾跑回溯正则可耗数秒 —— 对象字典带图片标记的直接跳过（内容流不可能有这些）。
+        head = body.split(b"stream", 1)[0]
+        if (b"/Image" in head or b"/DCTDecode" in head or b"/JPXDecode" in head
+                or b"/CCITTFaxDecode" in head):
+            continue
         stream = _decode_stream(body)
         if not stream or (b"Tj" not in stream and b"TJ" not in stream and b"BT" not in stream):
             continue

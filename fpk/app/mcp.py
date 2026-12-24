@@ -28,7 +28,7 @@ APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.9.0"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.9.1"}
 
 TOOLS = [
     {

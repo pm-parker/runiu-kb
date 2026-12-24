@@ -1,5 +1,5 @@
 appname               = runiu-kb
-version               = "0.9.0"
+version               = "0.9.1"
 display_name          = 儒牛知识库
 desc                  = 个人与团队知识库中台：通吃 PDF、Word、PPT、Excel、EPUB、图片 OCR 与网页多源抓取，极速解析、秒级检索。SQLite FTS5 全文检索，可选语义检索；支持 MCP / CLI / Skill 扩展接入；仅在用户授权目录内工作，非 root 权限运行，不开放网络端口
 maintainer            = pm-parker

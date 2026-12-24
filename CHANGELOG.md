@@ -1,5 +1,10 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.9.1 — 2026-12-23
+### 性能：PDF 图片流守卫（480×）
+- `extractor.py`：对象字典带 `/Image`/`/DCTDecode`/`/JPXDecode`/`/CCITTFaxDecode` 的流直接跳过文本抽取——大图片流的二进制熵数据里碰巧含 `Tj`/`TJ` 字节，会触发内容流回溯正则（实测 3.5MB 图片 PDF 1.2s+ → 2.5ms）
+- **Rust 化评估** `docs/rust-evaluation.md`：结论=不整体重写（当前画像无语言瓶颈：FTS5<10ms、纯文本解析 2.1ms；低配机上 Meilisearch/Tantivy 反而更耗资源；外部案例全是单点 sidecar 模式），预留 Rust sidecar/ctypes 同签名替换入口
+
 ## v0.9.0 — 2026-12-23
 ### 新增：知识提炼 + 知识图谱 + 多目录批量建源（用户需求：选范围→自动提炼→AI 检索知识含原始文件→图谱）
 - **自动提炼** `distill.py`：文档就绪后队列自动触发（`ingest._distill`）；LLM 优先（配置 llmBaseUrl/llmModel 时），未配置降级启发式（中文 2~4 字滑窗词频 + 摘要句抽取）；产物入 `knowledge` 表（FTS5）+ `kg_nodes/kg_edges`
