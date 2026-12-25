@@ -373,7 +373,8 @@ CODE=$($C -X POST http://x/api/events -H "$H" -d '{"action":"e2e_check","channel
 echo "$CODE" | grep -q 422 && ok "白名单外 action 拒绝 (422)" || ng "白名单未拒绝 http=$CODE"
 # 15c 过滤 + 统计
 $C "http://x/api/events?action=read" -H "$H" </dev/null | grep -q '"items":' && ok "events?action 过滤" || ng "action 过滤失败"
-$C http://x/api/events/stats -H "$H" </dev/null | grep -q '"by_action"' && ok "events/stats 聚合（by_action/by_result/days）" || ng "stats 缺 by_action"
+$C http://x/api/events/stats -H "$H" </dev/null | grep -q '"by_day"' && ok "events/stats 聚合（含 by_day 逐日热力）" || ng "stats 缺 by_day"
+UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); echo "$UIHTML" | grep -q workPulseHtml && ok "总览含工作动态 workPulseHtml" || ng "UI 缺 workPulseHtml"
 # 15d 反馈 + 统计（悬空 memoryId 宽容，返回 201 且 id>0）
 CODE=$($C -X POST http://x/api/feedback -H "$H" -d '{"memoryId":999999,"used":true,"helpful":true,"experiment":"e2e","note":"dangling ref ok"}' -o /dev/null -w "%{http_code}" </dev/null)
 echo "$CODE" | grep -q 201 && ok "悬空 memoryId 反馈宽容 (201)" || ng "悬空反馈失败 http=$CODE"

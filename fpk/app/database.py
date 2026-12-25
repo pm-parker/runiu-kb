@@ -1160,8 +1160,12 @@ class Database:
         sessions = conn.execute(
             f"SELECT COUNT(DISTINCT session_id) AS n FROM work_events WHERE ts >= {cutoff}"
         ).fetchone()
+        by_day = conn.execute(
+            f"SELECT date(ts) AS day, COUNT(*) AS n FROM work_events WHERE ts >= {cutoff} GROUP BY date(ts) ORDER BY day"
+        ).fetchall()
         return {"days": int(days), "by_action": [dict(r) for r in by_action],
-                "by_uid": [dict(r) for r in by_uid], "sessions": int(sessions["n"])}
+                "by_uid": [dict(r) for r in by_uid], "sessions": int(sessions["n"]),
+                "by_day": [dict(r) for r in by_day]}
 
     def prune_events(self, keep_days: int = 180) -> int:
         """保留策略：默认 180 天，防止流水无限膨胀。返回删除行数。"""

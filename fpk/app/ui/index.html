@@ -127,6 +127,18 @@ label.ck{display:flex;align-items:center;gap:8px;margin:10px 0 0;cursor:pointer;
 .metric .val.ok{color:var(--ok)}.metric .val.warn{color:var(--warn)}.metric .val.err{color:var(--danger)}.metric .val.off{color:var(--faint)}
 .metric .sub{font-size:11px;color:var(--muted);margin-top:1px}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:640px){.grid2{grid-template-columns:1fr}}
+/* ===== 工作动态（v0.11 总览热力条）：扁平、无渐变，遵守 v4 契约 ===== */
+.heat{display:flex;align-items:flex-end;gap:3px;height:56px;margin-top:10px}
+.heat .bar{flex:1;min-width:6px;background:var(--brand);border-radius:2px 2px 0 0;opacity:.85;position:relative}
+.heat .bar.zero{background:var(--surface2);opacity:1}
+.heat .bar:hover{opacity:1}
+.heat .bar .tip{display:none;position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);background:var(--text2);color:var(--surface);font-size:11px;padding:3px 7px;border-radius:3px;white-space:nowrap;z-index:5}
+.heat .bar:hover .tip{display:block}
+.actline{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.actline .chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text);background:var(--surface2);border:1px solid var(--line);border-radius:3px;padding:3px 8px;font-variant-numeric:tabular-nums}
+.actline .chip b{font-weight:600;color:var(--text2)}
+.kgl{display:flex;align-items:center;gap:14px;margin-top:10px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+.kgl .num{font-variant-numeric:tabular-nums;color:var(--text2);font-weight:600}
 .kv{background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;min-width:0}.kv .k{font-size:11px;color:var(--muted);margin-bottom:2px}.kv .v{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .runtimes{display:flex;flex-wrap:wrap;gap:4px}
 summary{list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▸ ";color:var(--muted)}details[open] summary::before{content:"▾ "}
@@ -366,6 +378,36 @@ function badge(status) { return `<span class="badge ${STATUS_CLS[status] || "pla
 // 就绪但 0 分块 = 解析后没有可检索正文（扫描件未 OCR / 空文档），单独标注，避免误导
 function docBadge(d) { return badge(d.status === "ready" && !(d.chunk_count > 0) ? "empty" : d.status); }
 function emptyBox(text) { return `<div class="empty">${ic("inbox", "lg")}${text}</div>`; }
+
+// v0.11 工作动态：近 14 天热力条 + action TopN + 反馈率（数据来自 /events/stats + /feedback/stats）
+function workPulseHtml(es, fs) {
+  const byDay = (es && es.by_day) || [];
+  const map = {};
+  byDay.forEach(d => { map[d.day] = d.n; });
+  const days = [];
+  let max = 0;
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86400000);
+    const key = d.toISOString().slice(0, 10);
+    const n = map[key] || 0;
+    max = Math.max(max, n);
+    days.push({key, n, label: (key.slice(5) + " · " + n + " 次")});
+  }
+  const total = days.reduce((s, d) => s + d.n, 0);
+  const bars = days.map(d => {
+    const h = d.n ? Math.max(8, Math.round(d.n / max * 56)) : 4;
+    return `<div class="bar${d.n ? "" : " zero"}" style="height:${h}px"><span class="tip">${esc(d.label)}</span></div>`;
+  }).join("");
+  const acts = ((es && es.by_action) || []).slice(0, 6)
+    .map(a => `<span class="chip">${esc(a.action)} <b>${a.n}</b></span>`).join("");
+  const sess = es && es.sessions ? es.sessions : 0;
+  const fr = fs && fs.total ? `${fs.total} 条反馈 · 复用率 ${(fs.adopt_rate * 100).toFixed(0)}% · 有助率 ${(fs.helpful_rate * 100).toFixed(0)}%` : "暂无反馈数据";
+  return `<div class="section"><div class="head"><h2>工作动态</h2><span class="count num">近 14 天 ${total} 次</span><span class="sep"></span>${ghost("refresh", "", "onclick=\"render()\" title=\"刷新\"")}</div>
+    ${total ? `<div class="heat">${bars}</div>
+    <div class="actline">${acts}</div>
+    <div class="kgl">${ic("layers", "sm")}<span><span class="num">${sess}</span> 个会话</span><span class="sep">·</span><span>${fr}</span><span class="sep">·</span><span><span class="num">${(es.by_uid || []).length}</span> 名成员活跃</span></div>` : emptyBox("暂无工作记录：检索、阅读、收藏都会自动记入")}
+  </div>`;
+}
 function btn(icon, label, attrs, cls) { return `<button class="${cls || ""}" ${attrs}>${icon ? ic(icon, "sm") : ""}${label ? "<span>" + label + "</span>" : ""}</button>`; }
 function ghost(icon, label, attrs) { return btn(icon, label, attrs, "ghost"); }
 function danger(label, attrs) { return btn("", label, attrs, "danger sm"); }
@@ -732,7 +774,7 @@ async function delThread(id) {
 }
 
 views.overview = async () => {
-  const [o, h, cr] = await Promise.all([api("/overview"), api("/health"), api("/collections")]);
+  const [o, h, cr, es, fs] = await Promise.all([api("/overview"), api("/health"), api("/collections"), api("/events/stats?days=30"), api("/feedback/stats")]);
   const cols = cr.items || [];
   state.semantic = !!o.semanticEnabled;
   // pi-lens-ignore: no-inner-html-js, no-inner-html
@@ -751,6 +793,7 @@ views.overview = async () => {
       <div class="metric"><div class="lbl">${ic("globe", "sm")}抓取源</div><div class="val">${o.sources}</div><div class="sub">目录 / 网站</div></div>
     </div>
     ${o.queue && o.queue.processing ? `<div class="status" style="margin:-8px 0 16px"><span class="dot"></span>正在处理 ${esc(o.queue.processing.filename)} · ${o.queue.processing.elapsedSec}s</div>` : ""}
+    ${workPulseHtml(es, fs)}
     <div class="section"><div class="head"><h2>能力</h2></div>
       <div class="list">${caps.map(c => `<div class="item">${ic(c.ic)}<div class="grow"><div class="name" style="font-weight:500">${c.k}</div><div class="meta">${c.k === "FTS5" ? "SQLite 全文检索，中文 trigram" : (c.k === "OCR" ? "扫描版 PDF 与图片文字识别" : "远端 embedding 余弦融合检索")}</div></div>${c.on ? '<span class="badge ready">已启用</span>' : '<span class="badge plain">未配置</span>'}${ghost("arrowRight", "设置", 'onclick="go(\'settings\')"')}</div>`).join("")}</div>
     </div>

@@ -1,5 +1,12 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.11.0 — 2026-12-24
+### 新增：总览页「工作动态」可视化
+- `database.event_stats` 增加 `by_day`（近 N 天逐日计数）
+- 总览页新增「工作动态」区块：近 14 天逐日热力条形图（纯 CSS，hover 显示日期+次数 tooltip）+ action TopN chips + 会话数/反馈率（复用率·有助率）/活跃成员数；无数据时显示引导文案
+- `/events/stats` + `/feedback/stats` 并入总览首屏 Promise.all（一次渲染零额外等待）
+- 风格遵守 v4 契约：扁平色块、无渐变无发光、tabular-nums
+
 ## v0.10.0 — 2026-12-24
 ### 新增：统一工作事件层 + 记忆使用反馈（组织记忆平台愿景落地，docs/memory-platform-vision.md）
 - **工作事件层** `events` 表（v0.10 迁移）：channel（mcp/http/cli）、action 白名单（search/read/write/upload/delete/collect/distill/source_scan/ocr/recall/feedback）、objectType/objectRef、sessionId、uid；FTS5 全文 + LRU 上限 5000 + 过期 prune
