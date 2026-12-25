@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -350,6 +350,11 @@ class Database:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_collection ON kg_edges(collection_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_src ON kg_edges(src_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_dst ON kg_edges(dst_id)")
+        # v0.11 蒸馏层：会话事件蒸馏标记（增量蒸馏只处理未蒸馏会话）
+        ecols = {r["name"] for r in conn.execute("PRAGMA table_info(work_events)").fetchall()}
+        if "distilled" not in ecols:
+            conn.execute("ALTER TABLE work_events ADD COLUMN distilled INTEGER NOT NULL DEFAULT 0")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_distilled ON work_events(distilled, session_id)")
 
     # ---------------- collections ----------------
     def list_collections(self, uid: int = 0):
@@ -1166,6 +1171,56 @@ class Database:
         return {"days": int(days), "by_action": [dict(r) for r in by_action],
                 "by_uid": [dict(r) for r in by_uid], "sessions": int(sessions["n"]),
                 "by_day": [dict(r) for r in by_day]}
+
+    # ---------------- v0.11 会话蒸馏（event_distill.py 消费） ----------------
+    def undistilled_sessions(self, limit: int = 20) -> list[str]:
+        """有 ≥3 条未蒸馏事件的会话 ID，按最早事件时间升序（老的先蒸）。"""
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT session_id FROM work_events WHERE distilled = 0 AND session_id != '' "
+            "GROUP BY session_id HAVING COUNT(*) >= 3 "
+            "ORDER BY MIN(ts) LIMIT ?",
+            (max(1, min(100, int(limit))),),
+        ).fetchall()
+        return [r["session_id"] for r in rows]
+
+    def events_for_session(self, session_id: str, limit: int = 200) -> list:
+        """单会话全部事件，按时间升序（蒸馏聚合用）。"""
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT uid, session_id, channel, action, object_type, object_ref, result, ts "
+            "FROM work_events WHERE session_id = ? ORDER BY ts ASC, id ASC LIMIT ?",
+            (str(session_id), max(1, min(1000, int(limit)))),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_session_distilled(self, session_id: str, made: bool = True) -> int:
+        """标记会话事件已蒸馏（made=False 表示噪声会话直接跳过）。返回受影响行数。"""
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "UPDATE work_events SET distilled = ? WHERE session_id = ? AND distilled = 0",
+                (1 if made else 2, str(session_id)),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    def knowledge_delete_by_source(self, source_ref: str) -> int:
+        """按 source_ref 删 knowledge 条目（会话重蒸馏幂等用）。同步清 FTS。"""
+        if not source_ref:
+            return 0
+        conn = self._conn()
+        with self._write_lock:
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM knowledge WHERE source_ref = ?", (source_ref,)
+            ).fetchall()]
+            if not ids:
+                return 0
+            marks = ",".join("?" for _ in ids)
+            conn.execute(f"DELETE FROM knowledge_fts WHERE rowid IN ({marks})", ids)
+            cur = conn.execute(f"DELETE FROM knowledge WHERE id IN ({marks})", ids)
+            conn.commit()
+            return int(cur.rowcount or 0)
 
     def prune_events(self, keep_days: int = 180) -> int:
         """保留策略：默认 180 天，防止流水无限膨胀。返回删除行数。"""

@@ -389,4 +389,23 @@ MCPJSON=$(cd /vol1/@appcenter/runiu-kb && echo '{"jsonrpc":"2.0","id":1,"method"
 
 echo "## 14. 清理测试文档"
 for i in $DID $PID; do $C -X DELETE http://x/api/documents/$i -H "$H" -o /dev/null; done; ok "清理"
+
+echo "## 17. v0.12 LLM 真摘要蒸馏"
+# 17a 未配置时 distill-events 正常（词频回落路径）
+$C -X POST http://x/api/ai/distill-events -H "$H" </dev/null | grep -q '"engines"' && ok "distill-events 返回 engines 聚合" || ng "distill-events 缺 engines"
+# 17b 设置读写 llm 字段
+$C -X PUT http://x/api/settings -H "$H" -d '{"llmBaseUrl":"http://127.0.0.1:9","llmModel":"e2e-fake"}' -o /dev/null </dev/null
+$C http://x/api/settings -H "$H" </dev/null | grep -q '"llmBaseUrl": "http://127.0.0.1:9"' && ok "settings llm 字段保存/回读" || ng "llm settings 丢失"
+$C http://x/api/settings -H "$H" </dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["llmEnabled"] is True, d; print("ok")' >/dev/null && ok "llmEnabled=true（地址+模型齐全即配置态，可达性由 test 验证）" || ng "llmEnabled 异常"
+# 17c LLM 不可达 → ping 返 ok=false 且不崩溃
+$C -X POST http://x/api/llm/test -H "$H" </dev/null | grep -q '"ok": false' && ok "llm/test 不可达返 ok=false" || ng "llm/test 异常"
+# 17d 蒸馏在 LLM 不可达时回落词频（engines 含 events）
+DE=$($C -X POST http://x/api/ai/distill-events -H "$H" </dev/null); echo "$DE" | grep -q '"knowledge"' && ok "LLM 不可达蒸馏不崩溃（回落）" || ng "distill-events 崩溃: $DE"
+# 17e 清理 llm 配置
+$C -X PUT http://x/api/settings -H "$H" -d '{"llmBaseUrl":"","llmModel":""}' -o /dev/null </dev/null
+$C http://x/api/settings -H "$H" </dev/null | grep -q '"llmBaseUrl": ""' && ok "llm 配置清除" || ng "llm 清除失败"
+# 17f MCP kb.llm_test（未配置时返 ok=false 属预期，只验工具存在且返回结构完整）
+MCPJSON=$(cd /vol1/@appcenter/runiu-kb && echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kb.llm_test","arguments":{}}}' | timeout 10 python3 mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'ok\\": ' && ok "MCP kb.llm_test" || ng "MCP kb.llm_test 失败: $MCPJSON"
+UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); echo "$UIHTML" | grep -q saveLlm && ok "UI 含智能摘要 saveLlm" || ng "UI 缺 saveLlm"
+
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

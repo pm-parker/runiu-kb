@@ -30,6 +30,8 @@ import ai_deps  # noqa: E402
 import auth  # noqa: E402
 import crawler  # noqa: E402
 import embedder  # noqa: E402
+import event_distill  # noqa: E402
+import llm  # noqa: E402
 import fnos_api  # noqa: E402
 import ingest  # noqa: E402
 import ocr  # noqa: E402
@@ -312,6 +314,10 @@ def get_settings():
         "ocrEngine": s.get("ocr_engine", ""),  # ''=自动链, 'remote'|'paddleocr-json'|'tesseract'
         "aiMirrorPrefix": s.get("ai_mirror_prefix", ""),
         "aiMirrorHosts": s.get("ai_mirror_hosts", ""),
+        "llmBaseUrl": s.get("llm_base_url", ""),
+        "llmModel": s.get("llm_model", ""),
+        "llmApiKey": "***" if s.get("llm_api_key") else "",
+        "llmEnabled": llm.configured(_db.get_setting),
     }
 
 
@@ -340,6 +346,15 @@ def put_settings(body: dict):
         if eng and eng not in ("remote", "paddleocr-json", "tesseract"):
             raise ApiError("VALIDATION", "未知 OCR 引擎：%s" % eng, 422)
         _db.set_setting("ocr_engine", eng)
+    if "llmBaseUrl" in body:
+        url = str(body.get("llmBaseUrl") or "").strip().rstrip("/")
+        if url and not url.startswith(("http://", "https://")):
+            raise ApiError("VALIDATION", "LLM 地址必须以 http:// 或 https:// 开头", 422)
+        _db.set_setting("llm_base_url", url)
+    if "llmModel" in body:
+        _db.set_setting("llm_model", str(body.get("llmModel") or "").strip())
+    if "llmApiKey" in body and body["llmApiKey"]:
+        _db.set_setting("llm_api_key", str(body["llmApiKey"]).strip())
     if "aiMirrorPrefix" in body:
         mp = str(body.get("aiMirrorPrefix") or "").strip().rstrip("/")
         if mp and not mp.startswith("https://"):
@@ -916,7 +931,7 @@ class Handler(BaseHTTPRequestHandler):
             fn = {"health": self._route_health, "overview": self._route_health,
                   "collections": self._route_collections, "documents": self._route_documents,
                   "search": self._route_search, "settings": self._route_settings,
-                  "embedding": self._route_settings, "ocr": self._route_settings,
+                  "embedding": self._route_settings, "ocr": self._route_settings, "llm": self._route_settings,
                   "folders": self._route_sources, "sources": self._route_sources,
                   "memories": self._route_memories, "threads": self._route_memories,
                   "tokens": self._route_tokens, "queue": self._route_queue,
@@ -1137,6 +1152,9 @@ class Handler(BaseHTTPRequestHandler):
     def _route_settings(self, method, r0, r1, r2, q, body, raw, ctype):
         if r0 == "embedding" and r1 == "test" and method == "POST":
             return self._json(test_embedding())
+        if r0 == "llm" and r1 == "test" and method == "POST":
+            self._ai_admin_guard()
+            return self._json(llm.ping(_db.get_setting))
         if r0 == "ocr" and r1 == "test" and method == "POST":
             return self._json(test_ocr())
         if r0 == "settings":
@@ -1218,6 +1236,10 @@ class Handler(BaseHTTPRequestHandler):
                             n += 1
             _queue.kick()
             return self._json({"queued": n})
+        if r1 == "distill-events" and method == "POST":
+            # 会话事件蒸馏（v0.11）：work_events → knowledge(session_digest)，幂等；v0.12 优先 LLM
+            self._ai_admin_guard()
+            return self._json(event_distill.distill_events(_db, get_setting=_db.get_setting))
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
     def _source_collection(self, sid: int) -> int:

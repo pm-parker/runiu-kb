@@ -23,12 +23,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from database import Database  # noqa: E402
 import search as searchmod  # noqa: E402
 import auth  # noqa: E402
+import event_distill  # noqa: E402
+import llm  # noqa: E402
 
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.11.0"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.12.0"}
 
 TOOLS = [
     {
@@ -153,6 +155,16 @@ TOOLS = [
     {
         "name": "kb.redistill",
         "description": "重新提炼全部知识库（解析器/提炼器升级后重跑；文档状态重入队列）",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "kb.distill_events",
+        "description": "蒸馏会话工作事件：把最近的工作记录（检索/阅读/收藏）沉淀为可检索的会话摘要知识，幂等；已配置 LLM 时生成真摘要",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "kb.llm_test",
+        "description": "测试远端 LLM（智能摘要）连通性；需已在设置页配置 llmBaseUrl/llmModel",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -591,6 +603,10 @@ def _handle_tool(db: Database, name: str, args: dict):
                 if int(d.get("chunk_count") or 0) > 0 and db.requeue_document(d["id"]):
                     n += 1
         return {"queued": n}
+    if name == "kb.distill_events":
+        return event_distill.distill_events(db, get_setting=db.get_setting)
+    if name == "kb.llm_test":
+        return llm.ping(db.get_setting)
     if name in ("kb.list_sources", "kb.add_source", "kb.scan_source", "kb.fetch_url"):
         return _tool_sources(db, name, args)
     if "memory" in name or "memories" in name:

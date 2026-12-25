@@ -17,6 +17,8 @@
 - **GET /api/kg/graph**：知识图谱视图（节点=实体，边=共现关联，含 weight）
 - **GET /api/kg/entity/:id**：实体详情（邻居节点 + 关联原始文档 + 关联知识条目）
 - 提炼引擎自动选择：配置了 LLM（settings llmBaseUrl/llmModel）走 LLM 结构化抽取，否则本地启发式（中文 n-gram 频次 + 停用词过滤），任何失败不阻塞入库
+- **kb.distill_events**：会话蒸馏——把最近工作事件（检索/阅读/收藏）沉淀为可检索的会话摘要知识；配置 LLM 时生成真摘要（engine=llm:<model>），否则词频统计（engine=events）
+- **kb.llm_test**：测试远端 LLM 连通性（智能摘要，OpenAI 兼容 /v1/chat/completions）
 - **kb.list_users / kb.list_members / kb.add_member / kb.remove_member**：团队用户与四级权限（reader/editor/admin/owner）
 - **kb.list_memories / kb.add_memory / kb.delete_memory**：记忆（fact/preference/note，供 AI 长期引用）
 - **kb.list_threads / kb.save_thread**：会话线程（保存多轮对话）
@@ -52,6 +54,10 @@ python3 /vol1/@appcenter/runiu-kb/cli.py search "检索词" --limit 10
 
 # 只看提炼的知识条目 / 知识图谱
 python3 /vol1/@appcenter/runiu-kb/cli.py knowledge --collection 1
+
+# 会话蒸馏（工作事件 → 摘要知识）与 LLM 连通测试
+python3 /vol1/@appcenter/runiu-kb/cli.py distill-events
+python3 /vol1/@appcenter/runiu-kb/cli.py llm-test
 python3 /vol1/@appcenter/runiu-kb/cli.py kg --collection 1
 python3 /vol1/@appcenter/runiu-kb/cli.py kg --entity 42        # 实体详情（邻居+原文档+知识）
 

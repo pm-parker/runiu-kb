@@ -320,6 +320,7 @@ const IC = {
   key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
   arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
   layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  sparkles: '<path d="M9.9 3.6 11.4 8a1 1 0 0 0 .6.6l4.4 1.5-4.4 1.5a1 1 0 0 0-.6.6L9.9 16.4 8.4 12a1 1 0 0 0-.6-.6L3.4 9.9 7.8 8.6a1 1 0 0 0 .6-.6Z"/><path d="M18 13.5l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9Z"/><path d="M16.5 3.5l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6Z"/>',
   cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
   sheet: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/>',
   slides: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v3"/><path d="M8 21h8"/><path d="M7 9h6"/><path d="M7 12h4"/>',
@@ -402,14 +403,26 @@ function workPulseHtml(es, fs) {
     .map(a => `<span class="chip">${esc(a.action)} <b>${a.n}</b></span>`).join("");
   const sess = es && es.sessions ? es.sessions : 0;
   const fr = fs && fs.total ? `${fs.total} 条反馈 · 复用率 ${(fs.adopt_rate * 100).toFixed(0)}% · 有助率 ${(fs.helpful_rate * 100).toFixed(0)}%` : "暂无反馈数据";
-  return `<div class="section"><div class="head"><h2>工作动态</h2><span class="count num">近 14 天 ${total} 次</span><span class="sep"></span>${ghost("refresh", "", "onclick=\"render()\" title=\"刷新\"")}</div>
+  return `<div class="section"><div class="head"><h2>工作动态</h2><span class="count num">近 14 天 ${total} 次</span><span class="sep"></span>${ghost("sparkles", "蒸馏为知识", "onclick=\"distillEvents()\" title=\"把工作记录沉淀为可检索的会话摘要\"")}${ghost("refresh", "", "onclick=\"render()\" title=\"刷新\"")}</div>
     ${total ? `<div class="heat">${bars}</div>
     <div class="actline">${acts}</div>
-    <div class="kgl">${ic("layers", "sm")}<span><span class="num">${sess}</span> 个会话</span><span class="sep">·</span><span>${fr}</span><span class="sep">·</span><span><span class="num">${(es.by_uid || []).length}</span> 名成员活跃</span></div>` : emptyBox("暂无工作记录：检索、阅读、收藏都会自动记入")}
+    <div class="kgl">${ic("layers", "sm")}<span><span class="num">${sess}</span> 个会话</span><span class="sep">·</span><span>${fr}</span><span class="sep">·</span><span><span class="num">${(es.by_uid || []).length}</span> 名成员活跃</span><span id="evStat" class="status"></span></div>` : emptyBox("暂无工作记录：检索、阅读、收藏都会自动记入")}
   </div>`;
 }
 function btn(icon, label, attrs, cls) { return `<button class="${cls || ""}" ${attrs}>${icon ? ic(icon, "sm") : ""}${label ? "<span>" + label + "</span>" : ""}</button>`; }
 function ghost(icon, label, attrs) { return btn(icon, label, attrs, "ghost"); }
+async function distillEvents() {
+  const st = document.getElementById("evStat");
+  try {
+    const r = await api("/ai/distill-events", {method: "POST"});
+    if (st) st.textContent = `已蒸馏 ${r.knowledge || 0} 个会话${r.skipped ? `，跳过 ${r.skipped} 个噪声会话` : ""}`;
+    toast(`已蒸馏 ${r.knowledge || 0} 个会话摘要`);
+    render();
+  } catch (e) {
+    if (st) st.textContent = "蒸馏失败：" + e.message;
+    toast("蒸馏失败：" + e.message);
+  }
+}
 function danger(label, attrs) { return btn("", label, attrs, "danger sm"); }
 function skeleton(n) { return `<div class="view">${Array.from({length: n || 4}, () => '<div class="skel"></div>').join("")}</div>`; }
 
@@ -990,6 +1003,15 @@ views.settings = async () => {
       </div>
     </div></div>
     <div class="section"><div class="panel">
+      <div class="ph">${ic("sparkles")}<h2>智能摘要（LLM）</h2><span class="desc">会话蒸馏 · OpenAI 兼容</span>${s.llmEnabled ? '<span class="badge ready">已启用</span>' : '<span class="badge plain">未配置</span>'}</div>
+      <div class="pb">
+        <div class="field"><label>服务地址</label><input id="llmBase" value="${esc(s.llmBaseUrl)}" placeholder="http://host:port 或 https://api.xxx.com/v1"></div>
+        <div class="field"><label>模型名</label><input id="llmModel" value="${esc(s.llmModel)}" placeholder="如 qwen2.5-7b-instruct / gpt-4o-mini"></div>
+        <div class="field"><label>API Key</label><input id="llmKey" type="password" placeholder="${s.llmApiKey ? "已配置，留空不改" : "可选"}" autocomplete="off"></div>
+        <div class="row">${btn("check", "保存", 'onclick="saveLlm()"')}${ghost("", "测试连通", 'onclick="testLlm()"')}<span id="llmStatus" class="status ${s.llmEnabled ? "ok" : ""}">${s.llmEnabled ? "<span class='dot'></span>会话蒸馏将生成真摘要（未配置时用词频统计）" : "未配置时会话蒸馏用内置词频统计"}</span></div>
+      </div>
+    </div></div>
+    <div class="section"><div class="panel">
       <div class="ph">${ic("key")}<h2>API Token</h2><span class="desc">远端接入 · CLI · MCP</span></div>
       <div class="pb">
         <div class="list" style="margin:4px 0 10px">${(t.items||[]).map(tk => `
@@ -1187,6 +1209,23 @@ function highlight(text, q) {
     out = out.replace(new RegExp("(" + t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi"), "<mark>$1</mark>");
   }
   return out;
+}
+async function saveLlm() {
+  try {
+    const body = {llmBaseUrl: document.getElementById("llmBase").value, llmModel: document.getElementById("llmModel").value};
+    const k = document.getElementById("llmKey").value; if (k) body.llmApiKey = k;
+    await api("/settings", {method:"PUT", body: JSON.stringify(body)});
+    toast("已保存"); render();
+  } catch(e) { toast(e.message, true); }
+}
+async function testLlm() {
+  const st = document.getElementById("llmStatus"); st.className = "status"; st.textContent = "测试中…";
+  try {
+    const r = await api("/llm/test", {method:"POST"});
+    st.className = "status " + (r.ok ? "ok" : "err");
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    st.innerHTML = r.ok ? "<span class='dot'></span>连通 · " + esc(r.model) + " · " + r.latency_ms + "ms" : "<span class='dot'></span>失败：" + esc(r.error || "");
+  } catch(e) { st.className = "status err"; st.textContent = "失败：" + e.message; }
 }
 async function saveEmbed() {
   try {

@@ -167,6 +167,10 @@ def main(argv: list[str]) -> int:
         print(_fmt(_request("POST", "/api/documents/%s/reparse" % int(argv[1]))))
     elif cmd == "redistill":
         print(_fmt(_request("POST", "/api/ai/redistill")))
+    elif cmd == "distill-events":
+        print(_fmt(_request("POST", "/api/ai/distill-events")))
+    elif cmd == "llm-test":
+        print(_fmt(_request("POST", "/api/llm/test")))
     elif cmd == "folders":
         print(_fmt(_request("GET", "/api/folders")))
     elif cmd == "sources":

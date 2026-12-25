@@ -1,5 +1,15 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.12.0 — 2026-12-25
+### 新增：LLM 真摘要蒸馏（会话蒸馏质量提升）
+- **LLM 客户端** `fpk/app/llm.py`（纯标准库，镜像 embedder.py 模式）：OpenAI 兼容 /v1/chat/completions；配置存 settings（llmBaseUrl/llmModel/llmApiKey）；configured/chat/ping；隐私边界——prompt 只含元数据（成员/时间/动作分布/检索词/对象引用），不送文档正文
+- **蒸馏双路径** `event_distill.py`：配置 LLM 时优先真摘要（失败/超时自动回落词频统计，不阻塞蒸馏）；knowledge.engine 记录来源（`llm:<model>` / `events`）；distill 返回 engines 聚合计数
+- **设置页**「智能摘要（LLM）」节：地址/模型/Key + 保存/测试连通（POST /api/llm/test，admin+）；未配置时提示词频统计回退
+- MCP `kb.llm_test` + `kb.distill_events`（透传 get_setting）；CLI `llm-test`
+### 验证
+- 本地三路径冒烟 PASS：词频路径（未配置）→ LLM 路径（假端点验证 prompt 含元数据、engine 标记、知识可检索）→ LLM 不可达自动回落；幂等重跑 0 新增
+- UI 门禁 PASS（sparkles 图标补齐 IC 表）
+
 ## v0.11.0 — 2026-12-24
 ### 新增：总览页「工作动态」可视化
 - `database.event_stats` 增加 `by_day`（近 N 天逐日计数）
