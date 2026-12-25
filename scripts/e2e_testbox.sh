@@ -362,6 +362,30 @@ $C -X POST http://x/api/batch/sources -H "$H" -H "$J" -d '{"paths":["","/tmp/no"
 $C -X DELETE http://x/api/collections/$KCOL -H "$H" -o /dev/null </dev/null; rm -rf /tmp/kbtest/bulk1 /tmp/kbtest/bulk2 2>/dev/null; ok "清理知识图谱测试库"
 UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); for kw in views.knowledge loadKG openEntity redistillAll; do echo "$UIHTML" | grep -q "$kw" && ok "UI 含 $kw" || ng "UI 缺 $kw"; done
 MCPJSON=$(cd /vol1/@appcenter/runiu-kb && echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | timeout 10 python3 mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'kb.kg_query' && ok "MCP 含 kb.kg_query" || ng "MCP 缺 kb.kg_query"
+echo "## 15. v0.10.0 统一工作事件层（事件/反馈/统计/隔离）"
+# 15a 自动埋点：搜索即事件（HTTP 通道）
+$C -G http://x/api/search --data-urlencode "q=E2E埋点词根zv10" -H "$H" -o /dev/null </dev/null
+EV=$($C "http://x/api/events?limit=5" -H "$H" </dev/null); echo "$EV" | grep -q 'E2E埋点词根zv10' && ok "搜索自动埋点（http channel）" || ng "搜索未自动埋点: $EV"
+# 15b 显式上报（action 必须在服务端白名单内：search/read/write/upload/delete/collect/distill/source_scan/ocr/recall/feedback）
+CODE=$($C -X POST http://x/api/events -H "$H" -d '{"action":"read","objectType":"doc","objectRef":"e2e-obj","channel":"e2e","result":"ok","detail":"s15"}' -o /dev/null -w "%{http_code}" </dev/null)
+echo "$CODE" | grep -q 201 && ok "POST /api/events 显式上报 (201)" || ng "显式上报失败 http=$CODE"
+CODE=$($C -X POST http://x/api/events -H "$H" -d '{"action":"e2e_check","channel":"e2e"}' -o /dev/null -w "%{http_code}" </dev/null)
+echo "$CODE" | grep -q 422 && ok "白名单外 action 拒绝 (422)" || ng "白名单未拒绝 http=$CODE"
+# 15c 过滤 + 统计
+$C "http://x/api/events?action=read" -H "$H" </dev/null | grep -q '"items":' && ok "events?action 过滤" || ng "action 过滤失败"
+$C http://x/api/events/stats -H "$H" </dev/null | grep -q '"by_action"' && ok "events/stats 聚合（by_action/by_result/days）" || ng "stats 缺 by_action"
+# 15d 反馈 + 统计（悬空 memoryId 宽容，返回 201 且 id>0）
+CODE=$($C -X POST http://x/api/feedback -H "$H" -d '{"memoryId":999999,"used":true,"helpful":true,"experiment":"e2e","note":"dangling ref ok"}' -o /dev/null -w "%{http_code}" </dev/null)
+echo "$CODE" | grep -q 201 && ok "悬空 memoryId 反馈宽容 (201)" || ng "悬空反馈失败 http=$CODE"
+$C -X POST http://x/api/feedback -H "$H" -d '{"used":false,"helpful":false,"experiment":"e2e-neg","note":"负样本"}' -o /dev/null </dev/null
+FB=$($C http://x/api/feedback/stats -H "$H" </dev/null); echo "$FB" | grep -q adopt_rate && ok "feedback/stats adopt_rate" || ng "feedback/stats 缺 adopt_rate: $FB"
+# 15e 列表规模：自动埋点+显式上报都应可见（桌面 uid）
+NEV=$($C "http://x/api/events?limit=50" -H "$H" </dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["items"]))' 2>/dev/null)
+[ -n "$NEV" ] && [ "$NEV" -ge 3 ] 2>/dev/null && ok "events 列表含自动+显式（≥3，实际 $NEV）" || ng "events 列表异常: $NEV"
+# 15f MCP 显式工具（Python json.dumps 输出带空格，用宽松 grep）
+MCPJSON=$(cd /vol1/@appcenter/runiu-kb && echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kb.feedback","arguments":{"used":true,"helpful":true,"experiment":"e2e-mcp"}}}' | timeout 10 python3 mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'ok.*true' && ok "MCP kb.feedback" || ng "MCP kb.feedback 失败: $MCPJSON"
+MCPJSON=$(cd /vol1/@appcenter/runiu-kb && echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kb.report_event","arguments":{"action":"read","objectType":"doc","objectRef":"m1"}}}' | timeout 10 python3 mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'ok.*true' && ok "MCP kb.report_event" || ng "MCP kb.report_event 失败: $MCPJSON"
+
 echo "## 14. 清理测试文档"
 for i in $DID $PID; do $C -X DELETE http://x/api/documents/$i -H "$H" -o /dev/null; done; ok "清理"
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

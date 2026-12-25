@@ -28,7 +28,7 @@ APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.9.1"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.10.0"}
 
 TOOLS = [
     {
@@ -255,6 +255,38 @@ TOOLS = [
             "required": ["role", "content"],
         },
     },
+    {
+        "name": "kb.report_event",
+        "description": "上报一条工作事件（统一工作事件层）：Agent 主动记录一次操作/协作/交付。自动上报已覆盖内置工具，此工具用于补录 Agent 外的工作（如线下沟通、文档传递）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "search|read|write|upload|delete|collect|distill|source_scan|ocr|recall|feedback"},
+                "sessionId": {"type": "string", "description": "会话标识（可选，跨会话关联用）"},
+                "objectType": {"type": "string", "description": "对象类型：document/url/memory/person/work_item（可选）"},
+                "objectRef": {"type": "string", "description": "对象引用：文件名/URL/人名/事项名（元数据级，勿存正文）"},
+                "collectionId": {"type": "integer", "description": "归属知识库（可选）"},
+                "result": {"type": "string", "description": "ok|error，默认 ok"},
+                "detail": {"type": "string", "description": "元数据摘要（如工具名/协作对方/交付物名），勿存 prompt 原文"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "kb.feedback",
+        "description": "记忆使用反馈：召回的记忆是否被实际采用、是否有帮助（评价指标埋点：有效复用率/正负增益率）。experiment 用于 ±记忆对照实验分组。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memoryId": {"type": "integer", "description": "被评估的记忆 ID（可选）"},
+                "used": {"type": "boolean", "description": "是否被实际采用"},
+                "helpful": {"type": "boolean", "description": "是否有帮助（负增益=used但helpful=false）"},
+                "experiment": {"type": "string", "description": "对照实验分组标识（如 exp20260101-on / -off）"},
+                "note": {"type": "string", "description": "备注"},
+            },
+            "required": ["used", "helpful"],
+        },
+    },
 ]
 
 
@@ -395,6 +427,54 @@ def _ensure_token(db: Database) -> str:
     return auth.ensure_default_token(db)
 
 
+# v0.10 工作事件层：工具名 → action 自动上报映射（愿景文档第十节「统一工作事件层」）
+_TOOL_ACTION = {
+    "kb.search": "search", "kb.get_document": "read", "kb.add_document": "write",
+    "kb.upload_document": "write", "kb.delete_document": "delete",
+    "kb.list_memories": "recall", "kb.add_memory": "write",
+    "kb.fetch_url": "collect", "kb.scan_source": "source_scan",
+    "kb.reparse": "write", "kb.distill": "distill",
+}
+
+
+def _event_target(action: str, args: dict) -> tuple[str, str, int | None]:
+    """从工具参数提取 (object_type, object_ref, collection_id)。"""
+    if action == "search":
+        return "", str(args.get("query") or "")[:200], _event_cid(args)
+    if action in ("read", "delete"):
+        return "document", str(args.get("documentId") or ""), _event_cid(args)
+    if action == "write":
+        ref = str(args.get("filename") or args.get("url") or args.get("documentId") or "")[:200]
+        return "document", ref, _event_cid(args)
+    if action == "recall":
+        return "memory", str(args.get("q") or args.get("query") or "")[:200], _event_cid(args)
+    if action == "collect":
+        return "url", str(args.get("url") or "")[:200], _event_cid(args)
+    return "", "", _event_cid(args)
+
+
+def _event_cid(args: dict) -> int | None:
+    if args.get("collectionId") is None:
+        return None
+    try:
+        return int(args["collectionId"])
+    except (TypeError, ValueError):
+        return None
+
+
+def _report_tool_event(db: Database, tool_name: str, args: dict, ok: bool, session_id: str) -> None:
+    """工具调用后自动追加工作事件；上报失败静默吞掉（不能影响主流程）。"""
+    action = _TOOL_ACTION.get(tool_name)
+    if not action:
+        return
+    try:
+        obj_type, obj_ref, cid = _event_target(action, args)
+        db.add_event(0, session_id, "mcp", action, obj_type, obj_ref, cid,
+                     "ok" if ok else "error", tool_name)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _handle_tool(db: Database, name: str, args: dict):
     if name == "kb.health":
         import sqlite3
@@ -519,6 +599,34 @@ def _handle_tool(db: Database, name: str, args: dict):
         return _tool_threads(db, name, args)
     if name in ("kb.list_users", "kb.list_members", "kb.add_member", "kb.remove_member"):
         return _tool_acl(db, name, args)
+    if name in ("kb.report_event", "kb.feedback"):
+        return _tool_events(db, name, args)
+    return {"error": "未知工具", "tool": name}
+
+
+def _tool_events(db: Database, name: str, args: dict):
+    """v0.10 工作事件层 + 记忆反馈（MCP 显式工具）。"""
+    if name == "kb.report_event":
+        try:
+            eid = db.add_event(0, str(args.get("sessionId") or ""), "mcp",
+                               str(args.get("action") or ""), str(args.get("objectType") or ""),
+                               str(args.get("objectRef") or ""),
+                               int(args["collectionId"]) if args.get("collectionId") else None,
+                               str(args.get("result") or "ok"), str(args.get("detail") or ""))
+            return {"ok": True, "id": eid}
+        except ValueError as e:
+            return {"error": str(e)}
+    if name == "kb.feedback":
+        # 悬空引用宽容：记忆可能已删除，反馈本身仍有效（SET NULL 由外键处理，先显式置空避免 500）
+        mid = args.get("memoryId")
+        if mid and not db.get_memory(int(mid)):
+            mid = None
+        fid = db.add_feedback(0,
+                              int(mid) if mid else None,
+                              int(args["eventId"]) if args.get("eventId") else None,
+                              bool(args.get("used")), bool(args.get("helpful")),
+                              str(args.get("experiment") or ""), str(args.get("note") or ""))
+        return {"ok": True, "id": fid}
     return {"error": "未知工具", "tool": name}
 
 
@@ -595,13 +703,16 @@ def main():
         elif method == "tools/call":
             tool_name = params.get("name", "")
             arguments = params.get("arguments", {})
+            session_id = str((params.get("_meta") or {}).get("sessionId") or "")
             try:
                 result = _handle_tool(db, tool_name, arguments)
+                _report_tool_event(db, tool_name, arguments, True, session_id)
                 _send({
                     "jsonrpc": "2.0", "id": rid,
                     "result": {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]},
                 })
             except Exception as e:  # noqa: BLE001
+                _report_tool_event(db, tool_name, arguments, False, session_id)
                 _send({
                     "jsonrpc": "2.0", "id": rid,
                     "result": {"content": [{"type": "text", "text": json.dumps({"error": str(e)})}], "isError": True},

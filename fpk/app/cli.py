@@ -139,6 +139,9 @@ def main(argv: list[str]) -> int:
             return 1
         path = argv[1]
         cid = int(_arg(argv, "--collection", "1"))
+        if not os.path.isfile(path):
+            print("文件不存在: %s" % path, file=sys.stderr)
+            return 1
         with open(path, "rb") as f:
             data = f.read()
         print(_fmt(_request("POST", "/api/documents", {
@@ -208,6 +211,34 @@ def main(argv: list[str]) -> int:
             print("用法: runiu-kb memory-del MEM_ID", file=sys.stderr)
             return 1
         print(_fmt(_request("DELETE", "/api/memories/%s" % int(argv[1]))))
+    elif cmd == "event":
+        if len(argv) < 2:
+            print("用法: runiu-kb event ACTION [--object-type T] [--object-ref R] [--session S] [--collection ID] [--result ok|error] [--detail D]", file=sys.stderr)
+            return 1
+        cid = _arg(argv, "--collection")
+        print(_fmt(_request("POST", "/api/events", {
+            "action": argv[1], "objectType": _arg(argv, "--object-type"),
+            "objectRef": _arg(argv, "--object-ref"), "sessionId": _arg(argv, "--session"),
+            "collectionId": int(cid) if cid else None,
+            "result": _arg(argv, "--result", "ok"), "detail": _arg(argv, "--detail"),
+            "channel": "cli"})))
+    elif cmd == "events":
+        print(_fmt(_request("GET", "/api/events" + _qs(
+            action=_arg(argv, "--action"), sessionId=_arg(argv, "--session"),
+            collectionId=_arg(argv, "--collection"), limit=_arg(argv, "--limit", "30")))))
+    elif cmd == "event-stats":
+        print(_fmt(_request("GET", "/api/events/stats" + _qs(days=_arg(argv, "--days", "30")))))
+    elif cmd == "feedback":
+        used, helpful = _arg(argv, "--used", "1"), _arg(argv, "--helpful", "1")
+        if used not in ("0", "1") or helpful not in ("0", "1"):
+            print("用法: runiu-kb feedback --used 1|0 --helpful 1|0 [--memory ID] [--experiment TAG] [--note N]", file=sys.stderr)
+            return 1
+        mid = _arg(argv, "--memory")
+        print(_fmt(_request("POST", "/api/feedback", {
+            "memoryId": int(mid) if mid else None, "used": used == "1", "helpful": helpful == "1",
+            "experiment": _arg(argv, "--experiment"), "note": _arg(argv, "--note")})))
+    elif cmd == "feedback-stats":
+        print(_fmt(_request("GET", "/api/feedback/stats" + _qs(experiment=_arg(argv, "--experiment")))))
     elif cmd == "threads":
         print(_fmt(_request("GET", "/api/threads" + _qs(collectionId=_arg(argv, "--collection")))))
     elif cmd == "thread-save":

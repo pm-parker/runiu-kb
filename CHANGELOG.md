@@ -1,5 +1,16 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.10.0 — 2026-12-24
+### 新增：统一工作事件层 + 记忆使用反馈（组织记忆平台愿景落地，docs/memory-platform-vision.md）
+- **工作事件层** `events` 表（v0.10 迁移）：channel（mcp/http/cli）、action 白名单（search/read/write/upload/delete/collect/distill/source_scan/ocr/recall/feedback）、objectType/objectRef、sessionId、uid；FTS5 全文 + LRU 上限 5000 + 过期 prune
+- **自动埋点**：MCP 工具钩子（search/read/write/delete/collect/recall/distill/source_scan 调用后自动上报，失败不影响主链路）；HTTP `/api/search` 同步自动埋点——前端/CLI/MCP 三端搜索全部入事件流，无需手动调用
+- **显式上报**：`POST /api/events`（action 白名单外 422）+ MCP `kb.report_event`（补录 Agent 外的工作）+ CLI `event/events/event-stats`
+- **记忆使用反馈**：`POST /api/feedback`（used/helpful/experiment/note）+ MCP `kb.feedback`；悬空 memoryId 宽容处理（记忆已删仍接受反馈，存 NULL；非整数 422）——MCP 与 HTTP 两侧同策略
+- **对照实验聚合** `GET /api/feedback/stats`：按 experiment 拆分 有效复用率（adopt_rate）与 有助率（helpful_rate），服务端自动聚合；events/stats 按 action/result × 天聚合
+- CLI 新增 `event` / `events` / `event-stats` / `feedback` / `feedback-stats`；SKILL.md 同步事件层与反馈说明；CLI 文件不存在友好报错（替代 traceback）
+### 验证
+- 测试机 E2E **158/158**（§15 新增 9 项：自动埋点/显式上报 201/白名单 422/过滤/stats 聚合/悬空宽容 201/列表规模/MCP 两工具）+ 红线 15/15；正式机 verify_install 15/15
+
 ## v0.9.1 — 2026-12-23
 ### 性能：PDF 图片流守卫（480×）
 - `extractor.py`：对象字典带 `/Image`/`/DCTDecode`/`/JPXDecode`/`/CCITTFaxDecode` 的流直接跳过文本抽取——大图片流的二进制熵数据里碰巧含 `Tj`/`TJ` 字节，会触发内容流回溯正则（实测 3.5MB 图片 PDF 1.2s+ → 2.5ms）

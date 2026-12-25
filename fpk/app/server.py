@@ -921,6 +921,7 @@ class Handler(BaseHTTPRequestHandler):
                   "memories": self._route_memories, "threads": self._route_memories,
                   "tokens": self._route_tokens, "queue": self._route_queue,
                   "users": self._route_users, "fetch": self._route_fetch, "ai": self._route_ai,
+                  "events": self._route_events, "feedback": self._route_feedback,
                   "knowledge": self._route_knowledge, "kg": self._route_kg,
                   "batch": self._route_batch}.get(r0)
             if fn is None:
@@ -1124,6 +1125,12 @@ class Handler(BaseHTTPRequestHandler):
             t0 = time.time()
             out = do_search(q, uid=self.uid or 0)
             out["tookMs"] = round((time.time() - t0) * 1000, 1)
+            try:  # v0.10 工作事件层：HTTP 搜索也自动上报（与 MCP 钩子对称；失败不影响检索）
+                _db.add_event(self.uid or 0, (q.get("sessionId") or "").strip()[:128], "http",
+                              "search", "", (q.get("q") or "").strip()[:200],
+                              _int_or(q.get("collectionId")) or None, "ok", "api/search")
+            except Exception:  # noqa: BLE001
+                pass
             return self._json(out)
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
@@ -1266,6 +1273,56 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(patch_memory(self._int(r1, "memoryId"), body))
         if r1 and not r2 and method == "DELETE":
             return self._json(delete_memory(self._int(r1, "memoryId")))
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _events_query(self, q: dict):
+        """GET /api/events 的查询分支（拆出降圈复杂度）。"""
+        uid = self.uid if q.get("scope") == "mine" else None
+        cid = _q_int(q, "collectionId", None)
+        return self._json({"items": _db.list_events(
+            uid, (q.get("sessionId") or "").strip(), (q.get("action") or "").strip(),
+            cid, _q_int(q, "limit", 100))})
+
+    def _route_events(self, method, r0, r1, r2, q, body, raw, ctype):
+        """v0.10 工作事件层：POST 写入 / GET 查询 / GET stats 聚合 / DELETE prune。"""
+        if r1 == "stats" and method == "GET":
+            return self._json(_db.event_stats(_q_int(q, "days", 30)))
+        if r1 == "prune" and method == "DELETE":
+            n = _db.prune_events(_q_int(q, "keepDays", 180))
+            return self._json({"ok": True, "pruned": n})
+        if not r1 and method == "POST":
+            action = str(body.get("action") or "").strip()
+            if action not in _db._EVENT_ACTIONS:
+                raise ApiError("VALIDATION", f"action 只能是 {'/'.join(_db._EVENT_ACTIONS)}", 422)
+            cid = _q_int(body, "collectionId", None)
+            eid = _db.add_event(self.uid, str(body.get("sessionId") or ""),
+                                str(body.get("channel") or "mcp"), action,
+                                str(body.get("objectType") or ""), str(body.get("objectRef") or ""),
+                                cid, str(body.get("result") or "ok"), str(body.get("detail") or ""))
+            return self._json({"id": eid}, 201)
+        if not r1 and method == "GET":
+            return self._events_query(q)
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_feedback(self, method, r0, r1, r2, q, body, raw, ctype):
+        """v0.10 记忆使用反馈：POST 上报 / GET stats 聚合（含 experiment 对照拆分）。"""
+        if r1 == "stats" and method == "GET":
+            return self._json(_db.feedback_stats((q.get("experiment") or "").strip()))
+        if not r1 and method == "POST":
+            mid = body.get("memoryId")
+            eid = body.get("eventId")
+            # 悬空引用宽容：记忆可能已删（与 MCP _tool_events 同策略），反馈本身仍有效
+            try:
+                if mid and not _db.get_memory(int(mid)):
+                    mid = None
+                mid_i = int(mid) if mid else None
+                eid_i = int(eid) if eid else None
+            except (TypeError, ValueError):
+                raise ApiError("VALIDATION", "memoryId/eventId 必须是整数", 422)
+            fid = _db.add_feedback(self.uid, mid_i, eid_i,
+                                   bool(body.get("used")), bool(body.get("helpful")),
+                                   str(body.get("experiment") or ""), str(body.get("note") or ""))
+            return self._json({"id": fid}, 201)
         raise ApiError("NOT_FOUND", "资源不存在", 404)
 
     def _route_tokens(self, method, r0, r1, r2, q, body, raw, ctype):

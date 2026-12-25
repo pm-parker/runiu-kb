@@ -20,6 +20,8 @@
 - **kb.list_users / kb.list_members / kb.add_member / kb.remove_member**：团队用户与四级权限（reader/editor/admin/owner）
 - **kb.list_memories / kb.add_memory / kb.delete_memory**：记忆（fact/preference/note，供 AI 长期引用）
 - **kb.list_threads / kb.save_thread**：会话线程（保存多轮对话）
+- **kb.report_event**：上报工作事件（统一工作事件层）；内置工具（search/read/write/delete/collect/recall/distill/source_scan）调用后自动上报，无需手动调用；此工具用于补录 Agent 外的工作（线下沟通、文档传递等）
+- **kb.feedback**：记忆使用反馈（是否被采用/是否有帮助）；`experiment` 字段支持 ±记忆对照实验，服务端自动聚合 有效复用率（adopt_rate）与 有助率（helpful_rate）
 - **kb.health**：服务健康 + 统计
 
 ## 接入方式

@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -143,6 +143,40 @@ CREATE TABLE IF NOT EXISTS memories (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_memories_collection ON memories(collection_id);
+
+-- v0.10.0 统一工作事件层（愿景文档第十节）：Agent 工作事件的追加型流水。
+-- 隐私边界：只存元数据级摘要（操作类型/对象引用/结果状态），不存 prompt/正文原文。
+CREATE TABLE IF NOT EXISTS work_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid INTEGER NOT NULL DEFAULT 0,
+  session_id TEXT NOT NULL DEFAULT '',
+  channel TEXT NOT NULL DEFAULT 'mcp',
+  action TEXT NOT NULL,
+  object_type TEXT NOT NULL DEFAULT '',
+  object_ref TEXT NOT NULL DEFAULT '',
+  collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
+  result TEXT NOT NULL DEFAULT 'ok',
+  detail TEXT NOT NULL DEFAULT '',
+  ts TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_events_uid_ts ON work_events(uid, ts);
+CREATE INDEX IF NOT EXISTS idx_events_session ON work_events(session_id);
+CREATE INDEX IF NOT EXISTS idx_events_object ON work_events(object_type, object_ref);
+
+-- v0.10.0 记忆使用反馈（评价指标埋点：愿景文档第十一节）：一次召回是否被采用/有效。
+-- 对照实验：experiment='on'/'off'（同批任务 ±记忆），实验 ID 存 detail JSON。
+CREATE TABLE IF NOT EXISTS memory_feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid INTEGER NOT NULL DEFAULT 0,
+  memory_id INTEGER REFERENCES memories(id) ON DELETE SET NULL,
+  event_id INTEGER REFERENCES work_events(id) ON DELETE SET NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  helpful INTEGER NOT NULL DEFAULT 0,
+  experiment TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  ts TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_memory ON memory_feedback(memory_id);
 
 -- v0.3.0 对话线程：AI 助手会话（供 MCP/CLI 查询历史；单用户版不鉴权细分）
 CREATE TABLE IF NOT EXISTS threads (
@@ -1069,6 +1103,107 @@ class Database:
 
     def count_memories(self) -> int:
         return int(self._conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+
+    # ---------------- v0.10.0 工作事件层（追加型流水，愿景文档第十节） ----------------
+
+    _EVENT_ACTIONS = (
+        "search", "read", "write", "upload", "delete", "collect", "distill",
+        "source_scan", "ocr", "recall", "feedback",
+    )
+
+    def add_event(self, uid: int, session_id: str, channel: str, action: str,
+                  object_type: str = "", object_ref: str = "", collection_id: int | None = None,
+                  result: str = "ok", detail: str = "") -> int:
+        """追加一条工作事件。隐私边界：detail 只存元数据摘要（查询词/文件名/工具名），禁止存 prompt/正文原文。"""
+        if action not in self._EVENT_ACTIONS:
+            raise ValueError(f"unknown action: {action}")
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO work_events(uid, session_id, channel, action, object_type, object_ref,"
+                " collection_id, result, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(uid), session_id[:128], channel[:32], action, object_type[:64], object_ref[:256],
+                 collection_id, result[:16], detail[:512]))
+            conn.commit()
+            return self._lastrowid(cur)
+
+    def list_events(self, uid: int | None = None, session_id: str = "", action: str = "",
+                    collection_id: int | None = None, limit: int = 100) -> list:
+        conn = self._conn()
+        sql, vals = "SELECT * FROM work_events WHERE 1=1", []
+        if uid is not None:
+            sql += " AND uid = ?"
+            vals.append(int(uid))
+        if session_id:
+            sql += " AND session_id = ?"
+            vals.append(session_id)
+        if action:
+            sql += " AND action = ?"
+            vals.append(action)
+        if collection_id is not None:
+            sql += " AND collection_id = ?"
+            vals.append(int(collection_id))
+        sql += " ORDER BY id DESC LIMIT ?"
+        vals.append(max(1, min(500, int(limit))))
+        return [dict(r) for r in conn.execute(sql, vals).fetchall()]
+
+    def event_stats(self, days: int = 30) -> dict:
+        """按 action/uid 聚合，供工作关系识别层后续消费。"""
+        conn = self._conn()
+        cutoff = f"datetime('now', '-{max(1, min(365, int(days)))} days')"
+        by_action = conn.execute(
+            f"SELECT action, COUNT(*) AS n FROM work_events WHERE ts >= {cutoff} GROUP BY action ORDER BY n DESC"
+        ).fetchall()
+        by_uid = conn.execute(
+            f"SELECT uid, COUNT(*) AS n FROM work_events WHERE ts >= {cutoff} GROUP BY uid ORDER BY n DESC"
+        ).fetchall()
+        sessions = conn.execute(
+            f"SELECT COUNT(DISTINCT session_id) AS n FROM work_events WHERE ts >= {cutoff}"
+        ).fetchone()
+        return {"days": int(days), "by_action": [dict(r) for r in by_action],
+                "by_uid": [dict(r) for r in by_uid], "sessions": int(sessions["n"])}
+
+    def prune_events(self, keep_days: int = 180) -> int:
+        """保留策略：默认 180 天，防止流水无限膨胀。返回删除行数。"""
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "DELETE FROM work_events WHERE ts < datetime('now', ?)",
+                (f"-{max(7, int(keep_days))} days",))
+            conn.commit()
+            return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+
+    # ---------------- v0.10.0 记忆使用反馈（评价指标埋点） ----------------
+
+    def add_feedback(self, uid: int, memory_id: int | None, event_id: int | None,
+                     used: bool, helpful: bool, experiment: str = "", note: str = "") -> int:
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO memory_feedback(uid, memory_id, event_id, used, helpful, experiment, note)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (int(uid), memory_id, event_id, int(bool(used)), int(bool(helpful)),
+                 experiment[:64], note[:256]))
+            conn.commit()
+            return self._lastrowid(cur)
+
+    def feedback_stats(self, experiment: str = "") -> dict:
+        """记忆有效复用率/正负增益率的原始聚合。对照实验按 experiment 字段拆分。"""
+        conn = self._conn()
+        if experiment:
+            rows = conn.execute(
+                "SELECT COUNT(*) AS total, SUM(used) AS used, SUM(helpful) AS helpful"
+                " FROM memory_feedback WHERE experiment = ?", (experiment,)).fetchone()
+        else:
+            rows = conn.execute(
+                "SELECT COUNT(*) AS total, SUM(used) AS used, SUM(helpful) AS helpful"
+                " FROM memory_feedback").fetchone()
+        total = int(rows["total"] or 0)
+        used = int(rows["used"] or 0)
+        helpful = int(rows["helpful"] or 0)
+        return {"total": total, "used": used, "helpful": helpful,
+                "adopt_rate": round(used / total, 3) if total else 0.0,
+                "helpful_rate": round(helpful / total, 3) if total else 0.0}
 
     # ---------------- v0.3.0 threads ----------------
     def list_threads(self, collection_id: int | None = None, limit: int = 50) -> list:
