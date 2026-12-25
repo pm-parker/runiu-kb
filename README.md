@@ -148,6 +148,10 @@ CHANGELOG.md
 
 | 版本 | 重点 |
 | ------ | ------ |
+| v0.9.x | 知识提炼 + 知识图谱 + 多目录/整池批量建源；图片 PDF 解析 480×；Rust 化评估（结论：不重写，预留 sidecar） |
+| v0.8.0 | 检索对齐 Qsirch：FTS5 运算符 AND/OR/NOT/精确/括号；facets 分面；搜索历史；抓取排除 glob |
+| v0.7.0 | 全设备兼容：资产矩阵 arch×glibc×mem；tesseract 系统包路线；部署远端 md5 硬校验 |
+| v0.6.0 | AI 能力中心：设备感知路线推荐；驱动/依赖一键安装（非 root）；本地 CPU OCR（PaddleOCR-json） |
 | v0.5.1 | UI 按 v4 克制工程风重做；真实渲染门禁；解析器乱码三修复 |
 | v0.5.0 | 多源网页抓取（单 URL + 同站 BFS + SSRF 防护）；上传类型扩展 pptx/xlsx/epub |
 | v0.4.x | 团队多用户与四级权限；v0.4.1 修复前端全黑 + UI 静态门禁 |
@@ -159,7 +163,7 @@ CHANGELOG.md
 
 ## 参考与对标
 
-设计参考懒猫微服「喵喵知识库」（`cloud.lazycat.app.meowkb`）的定位与数据模型，在飞牛 fnOS 上以原生、零依赖、零特权方式重新实现。差距分析见 [docs/gap-analysis.md](docs/gap-analysis.md)。
+设计参考懒猫微服「喵喵知识库」（`cloud.lazycat.app.meowkb`）的定位与数据模型，在飞牛 fnOS 上以原生、零依赖、零特权方式重新实现。差距分析见 [docs/gap-analysis.md](docs/gap-analysis.md)。开发/部署/发版全流程与踩坑见 [docs/dev-playbook.md](docs/dev-playbook.md)；性能与 Rust 化评估见 [docs/rust-evaluation.md](docs/rust-evaluation.md)。
 
 ## License
 
