@@ -62,6 +62,34 @@ echo "## 3. OCR 配置 + 测试"
 $C -X PUT http://x/api/settings -H "$H" -H "$J" -d '{"ocrBaseUrl":"http://192.168.11.179:8008"}' | j "print('  settings ocrEnabled', d['ocrEnabled'], '| baseUrl', d['ocrBaseUrl'])"
 $C -X POST http://x/api/ocr/test -H "$H" </dev/null | j "print('  ocr/test ok=',d['ok'],'model=',d.get('model'),'err=',d.get('error'))"
 echo "## 4. 上传真实扫描版 PDF（自造：图片→PDF）"
+# 历史残留清理 v2：轮询删到净（上限 6 轮）。历次测试积压会让并发=1 的队列等待数分钟（实测 50 张 scan.png ≈ 3-5 分钟）
+# 只删「测试指纹」文件（fixture 名），绝不碰用户真实文档
+PAT_URL='scan.png%20scan.pdf%20e2e.%20eurotext%20phototest%20zen.html%20wiki_fnos%20lunyu.html%20daodejing.html%20alice.epub%20bob.md%20alice.md%20carol.md%20robot.md%20hello'
+for ROUND in 1 2 3 4 5 6; do
+  STALE_IDS=$($C "http://x/api/documents?status=queued&limit=200" -H "$H" </dev/null | j "
+import json
+items = (d.get('items') or [])
+pat = ('scan.png','scan.pdf','e2e.','eurotext','phototest','zen.html','wiki_fnos','lunyu.html','daodejing.html','alice.epub','alice.md','alice.txt','sherlock.epub','bob.md','carol.md','robot.md','hello','rkb-e2e','kbe2e')
+for x in items:
+    if any(x['filename'].startswith(p) or x['filename']==p for p in pat): print(x['id'])" 2>/dev/null)
+  FAILED_IDS=$($C "http://x/api/documents?status=failed&limit=200" -H "$H" </dev/null | j "
+import json
+items = (d.get('items') or [])
+pat = ('scan.png','scan.pdf','e2e.','eurotext','phototest','zen.html','wiki_fnos','lunyu.html','daodejing.html','alice.epub','alice.md','alice.txt','sherlock.epub','hello','rkb-e2e','kbe2e')
+for x in items:
+    if any(x['filename'].startswith(p) or x['filename']==p for p in pat): print(x['id'])" 2>/dev/null)
+  ALL_IDS=$(echo "$STALE_IDS
+$FAILED_IDS" | tr ' ' '
+' | grep -E '^[0-9]+$' | sort -un)
+  [ -z "$ALL_IDS" ] && break
+  N=$(echo "$ALL_IDS" | wc -l)
+  echo "  清理轮次 $ROUND：删除测试积压 $N 个…"
+  echo "$ALL_IDS" | while read -r SD; do
+    [ -n "$SD" ] && $C -X DELETE "http://x/api/documents/$SD" -H "$H" -o /dev/null </dev/null
+  done
+  sleep 1
+done
+[ -n "$ALL_IDS" ] && ng "清理后仍有测试积压（6 轮上限）" || ok "清理历史积压测试文档"
 # 真实文字扫描件（PIL+NotoSansCJK 渲染，本地 scripts/make_fixtures.py 生成，随 tarball 传入）
 for f in scan.pdf scan.png; do [ -s /tmp/kbfix/$f ] || { ng "缺测试素材 $f"; exit 3; }; done
 # 固定 fixture 每轮注入唯一尾巴（PDF 注释行 / PNG 结尾后追加字节），避免 sha 判重命中上轮已删文档
@@ -69,17 +97,17 @@ TS=$(date +%s); printf '\n%% e2e-%s\n' "$TS" >> /tmp/kbfix/scan.pdf; printf 'e2e
 echo "  素材 scan.pdf=$(stat -c%s /tmp/kbfix/scan.pdf)B scan.png=$(stat -c%s /tmp/kbfix/scan.png)B"
 echo "## 5. 上传扫描版 PDF → 期望走 OCR 分支"
 R=$($C -X POST "http://x/api/documents?collectionId=$EXC" -H "$H" -F "file=@/tmp/kbfix/scan.pdf" </dev/null); echo "  上传响应: ${R:0:160}"; DID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$DID"
-ST=$(wait_ready $DID 180); echo "  wait_ready → $ST"
+ST=$(wait_ready $DID 420); echo "  wait_ready → $ST"
 $C http://x/api/documents/$DID -H "$H" </dev/null | j "print('  doc', d['id'], d['status'], 'chunks', d['chunk_count'], 'note', repr(d['note']), 'err', repr(d['error'])[:80])"
 chk "扫描版 PDF 状态" "$ST" "ready"
 echo "## 6. 上传 PNG 图片 → 期望 OCR 入库"
 R=$($C -X POST "http://x/api/documents?collectionId=$EXC" -H "$H" -F "file=@/tmp/kbfix/scan.png" </dev/null); echo "  上传响应: ${R:0:160}"; PID=$(echo "$R" | j "print(d.get('id') or d.get('document',{}).get('id',''))"); echo "  上传 doc id=$PID"
-ST=$(wait_ready $PID 180); echo "  wait_ready → $ST"
+ST=$(wait_ready $PID 420); echo "  wait_ready → $ST"
 $C http://x/api/documents/$PID -H "$H" </dev/null | j "print('  doc', d['id'], d['status'], 'chunks', d['chunk_count'], 'note', repr(d['note']), 'ctype', d['content_type'])"
 chk "PNG 图片状态" "$ST" "ready"
 echo "## 7. reparse（ready→queued→ready）"
 CODE=$($C -X POST http://x/api/documents/$PID/reparse -H "$H" -o /dev/null -w '%{http_code}' </dev/null); chk "reparse 返回" "$CODE" "202"
-ST=$(wait_ready $PID 180); echo "  wait_ready → $ST"
+ST=$(wait_ready $PID 420); echo "  wait_ready → $ST"
 chk "reparse 后状态" "$ST" "ready"
 echo "## 8. 搜索命中 OCR 文本"
 $C "http://x/api/search?q=%E6%B5%8B%E8%AF%95&collectionId=$EXC" -H "$H" </dev/null | j "assert d.get('total',0)>=1, d; print('  search total', d.get('total'), 'took', d.get('tookMs'), 'ms')" && ok "搜索命中 OCR 文本（锚定库）" || ng "搜索未命中 OCR 文本"
@@ -281,8 +309,15 @@ PY
 for f in e2e.pptx e2e.xlsx e2e.epub; do
   $C -X POST "http://x/api/documents?collectionId=$WCOL" -H "$H" -F "file=@/tmp/kbext/$f" -o /dev/null </dev/null
 done
-sleep 3
-$C "http://x/api/documents?collectionId=$WCOL" -H "$H" </dev/null | j "ext={x['filename']:x for x in d['items'] if x['filename'].startswith('e2e.')}; assert len(ext)==3 and all(v['status']=='ready' and v['chunk_count']>=1 for v in ext.values()), ext; print('  ext ready:', [(k,v['chunk_count']) for k,v in ext.items()])" && ok "pptx/xlsx/epub 全部解析就绪" || ng "pptx/xlsx/epub 解析失败"
+# 队列并发=1 且可能前面有历史任务：轮询等三件套 ready（最长 120s），替代固定 sleep 3
+EXTOK=""; T0=$(date +%s)
+while :; do
+  EXTOK=$($C "http://x/api/documents?collectionId=$WCOL" -H "$H" </dev/null | j "ext={x['filename']:x for x in d['items'] if x['filename'].startswith('e2e.')}; print('OK' if len(ext)==3 and all(v['status']=='ready' and v['chunk_count']>=1 for v in ext.values()) else 'WAIT ' + ','.join(k+':'+v['status'] for k,v in ext.items()))" 2>/dev/null || echo WAIT)
+  case "$EXTOK" in OK) break;; esac
+  [ $(( $(date +%s) - T0 )) -ge 120 ] && break
+  sleep 3
+done
+$C "http://x/api/documents?collectionId=$WCOL" -H "$H" </dev/null | j "ext={x['filename']:x for x in d['items'] if x['filename'].startswith('e2e.')}; assert len(ext)==3 and all(v['status']=='ready' and v['chunk_count']>=1 for v in ext.values()), ext; print('  ext ready:', [(k,v['chunk_count']) for k,v in ext.items()])" && ok "pptx/xlsx/epub 全部解析就绪" || ng "pptx/xlsx/epub 解析失败（最后状态: $EXTOK）"
 $C -G http://x/api/search --data-urlencode "q=量子帆船" -H "$H" </dev/null | j "assert d['total']>=1, d" && ok "搜索命中 pptx" || ng "未命中 pptx"
 $C -G http://x/api/search --data-urlencode "q=星际矿工" -H "$H" </dev/null | j "assert d['total']>=1, d" && ok "搜索命中 xlsx" || ng "未命中 xlsx"
 $C -G http://x/api/search --data-urlencode "q=琥珀纪元" -H "$H" </dev/null | j "assert d['total']>=1, d" && ok "搜索命中 epub" || ng "未命中 epub"

@@ -59,29 +59,77 @@ def _garbage_ratio(s: str) -> float:
     return bad / len(s)
 
 
+# ---------- 样板文本过滤（#60） ----------
+
+# 含任一模式即判定为样板/许可头，不参与摘要与术语
+_BOILER_PAT = re.compile(
+    r"project gutenberg|gutenberg\.org|license|licence|copyright|creative commons"
+    r"|terms of use|privacy policy|all rights reserved|public domain"
+    r"|donation|donate|footer|newsletter|subscribe|advertisement"
+    r"|unsubscribed|unsubscribe|mailing list|mailing-list|mail archive"
+    r"|wrote:\s*$|^>\s|previous message|sent from my"
+    r"|参考文献|references\s*$|bibliography|acknowledg"
+    r"|arxiv:\d{4}\.\d{4,5}|doi\s*:\s*10\.|issn|isbn"
+    r"|et al\.?,? \d{4}|vol\.\s*\d+|pp\.?\s*\d+–\d+",
+    re.I,
+)
+# 样板密集句的其它特征：过短且以数字/标点开头（参考文献条目）
+_CITE_START = re.compile(r"^\s*(\[?\d{1,3}\]?\s+[A-Z]\w*\s+(et al|de|von|van|of)|\(\d{1,4}\)\s+[A-Z]|\[\d{1,3}\]\s+[A-Z])")
+
+
+def is_boiler(sentence: str) -> bool:
+    """样板/许可头/参考文献条目判定。"""
+    s = sentence.strip()
+    if not s or len(s) < 12:
+        return True
+    if re.fullmatch(r"[-=_*#~·—\\s]{6,}", s):  # 分隔线/装饰行
+        return True
+    if _BOILER_PAT.search(s):
+        return True
+    if _CITE_START.match(s):
+        return True
+    return False
+
+
+def strip_boiler(text: str) -> str:
+    """去掉样板行/许可头块，返回干净正文。"""
+    out = []
+    for line in (text or "").splitlines():
+        ls = line.strip()
+        if not ls:
+            out.append("")
+            continue
+        if is_boiler(ls) and len(ls) < 200:
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 # ---------- 术语抽取 ----------
 
 def extract_terms(text: str, top: int = 12) -> list[tuple[str, float]]:
     """高频术语抽取。
 
-    中文：把全文按标点/空白切短语后，用「全文 text.count(子串)」统计每个 2~4 字候选的
-    真实出现次数——只有独立复现的片段才可能是术语（如「知识库」出现多次），
-    而「知识库应」这种跨词窗口只会在一个长句里出现一次，自然被 ≥2 门槛过滤。
+    中文：把全文按标点/空白切短语后，对每个短语段内 2~4 字滑窗用字典计数（O(len)），
+    只有独立复现的片段才可能拿高计数（如「知识库」出现多次），
+    而「知识库应」这种跨词窗口只在长句里出现一次，自然被 ≥2 门槛过滤。
     英文：单词（含 PaddleOCR-json / FTS5 这类带连字符/数字的）。
     返回 [(term, weight)]，weight 归一化（0-1]。
     """
     full = text or ""
     en = [t.lower() for t in _EN_TERM.findall(full) if t.lower() not in _STOP]
     cand: Counter[str] = Counter(en)
-    zh_pool = set()
+    zh_count: Counter[str] = Counter()
     for seg in _ZH_TERM.findall(full):
+        L = len(seg)
         for n in (2, 3, 4):
-            for i in range(len(seg) - n + 1):
+            if L < n:
+                continue
+            for i in range(L - n + 1):
                 sub = seg[i:i + n]
                 if sub not in _STOP:
-                    zh_pool.add(sub)
-    for sub in sorted(zh_pool):  # sorted：set 迭代序受 PYTHONHASHSEED 影响，跨进程不稳定
-        c = full.count(sub)
+                    zh_count[sub] += 1
+    for sub, c in zh_count.items():
         if c >= 2:
             cand[sub] += c
     if not cand:
@@ -100,13 +148,15 @@ def extract_terms(text: str, top: int = 12) -> list[tuple[str, float]]:
 
 # ---------- 摘要句选择（启发式 TF 版打分） ----------
 
-def summarize(text: str, max_sentences: int = 3) -> list[tuple[str, float]]:
-    """选最能代表全文的句子：句分 = 词频覆盖度 × 位置先验（首段加权）× 长度适中。"""
-    sents = split_sentences(text)
+def summarize(text: str, max_sentences: int = 3, terms: list[tuple[str, float]] | None = None) -> list[tuple[str, float]]:
+    """选最能代表全文的句子：句分 = 词频覆盖度 × 位置先验（首段加权）× 长度适中。
+    样板句（许可头/参考文献/页脚）先剔除，不参与打分也不可入选。
+    terms 可传入 extract_terms 结果复用（distill_document 路径免二次计算）。"""
+    sents = [s for s in split_sentences(text) if not is_boiler(s)]
     if not sents:
         return []
     freq: dict[str, float] = {}
-    for t, w in extract_terms(text, top=40):
+    for t, w in (terms if terms is not None else extract_terms(text, top=40)):
         freq[t] = w
     if not freq:
         return []
@@ -121,7 +171,16 @@ def summarize(text: str, max_sentences: int = 3) -> list[tuple[str, float]]:
         len_fit = math.exp(-abs(len(s) - 60) / 120.0)
         scored.append((cover * pos_prior * len_fit, i, s))
     scored.sort(reverse=True)
-    picked = sorted(scored[:max_sentences], key=lambda x: x[1])  # 按原文顺序
+    seen: set[str] = set()
+    uniq = []
+    for sc, i, s in scored:  # 高分优先去重，避免两句一模一样
+        if s in seen:
+            continue
+        seen.add(s)
+        uniq.append((sc, i, s))
+        if len(uniq) >= max_sentences:
+            break
+    picked = sorted(uniq, key=lambda x: x[1])  # 按原文顺序
     return [(s, round(sc, 4)) for sc, _i, s in picked]
 
 
@@ -129,9 +188,9 @@ def summarize(text: str, max_sentences: int = 3) -> list[tuple[str, float]]:
 
 def distill_document(text: str, max_sentences: int = 3, max_terms: int = 8) -> dict:
     """返回 {summary:[{sentence,score}], terms:[(term,weight)], engine:'heuristic'}。"""
-    summary = summarize(text, max_sentences=max_sentences)
-    terms = extract_terms(text, top=max_terms)
-    return {"summary": summary, "terms": terms, "engine": "heuristic"}
+    terms = extract_terms(text, top=max(40, max_terms))
+    summary = summarize(text, max_sentences=max_sentences, terms=terms[:max_terms] if max_terms < 40 else terms)
+    return {"summary": summary, "terms": [(t, w) for t, w in terms[:max_terms]], "engine": "heuristic"}
 
 
 # ---------- 共现边 ----------

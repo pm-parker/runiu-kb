@@ -128,7 +128,7 @@ label.ck{display:flex;align-items:center;gap:8px;margin:10px 0 0;cursor:pointer;
 .metric .sub{font-size:11px;color:var(--muted);margin-top:1px}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:640px){.grid2{grid-template-columns:1fr}}
 /* ===== 工作动态（v0.11 总览热力条）：扁平、无渐变，遵守 v4 契约 ===== */
-.heat{display:flex;align-items:flex-end;gap:3px;height:56px;margin-top:10px}
+.heat{display:flex;align-items:flex-end;gap:3px;height:64px;margin-top:10px;overflow:hidden;padding-top:8px}
 .heat .bar{flex:1;min-width:6px;background:var(--brand);border-radius:2px 2px 0 0;opacity:.85;position:relative}
 .heat .bar.zero{background:var(--surface2);opacity:1}
 .heat .bar:hover{opacity:1}
@@ -228,6 +228,7 @@ mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
 .chunkbox pre{white-space:pre-wrap;word-break:break-word;font:inherit;color:var(--text2)}
 .preview{font-size:12px;color:var(--text);background:var(--surface2);border:1px solid var(--line);border-radius:4px;padding:8px 10px;max-height:180px;overflow:auto;white-space:pre-wrap;margin-top:10px;line-height:1.5}
 .preview.muted{color:var(--muted)}
+.preview.err{color:var(--danger);border-color:var(--danger)}
 
 /* ===== 骨架 / 进入动效 ===== */
 .view{animation:enter var(--dur) var(--ease)}
@@ -342,7 +343,10 @@ function ic(name, cls) { return '<svg class="i' + (cls ? " " + cls : "") + '" vi
 async function api(path, opts = {}) {
   const headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
   if (state.token) headers["Authorization"] = "Bearer " + state.token;
-  const res = await fetch(API + path, Object.assign({}, opts, {headers}));
+  const o = Object.assign({}, opts, {headers});
+  // 调用方直接传对象 body 时自动序列化（否则 fetch 发出 "[object Object]" → 服务端解析失败）
+  if (o.body && typeof o.body === "object" && !(o.body instanceof FormData) && !(o.body instanceof Blob) && !(o.body instanceof ArrayBuffer)) o.body = JSON.stringify(o.body);
+  const res = await fetch(API + path, o);
   const obj = await res.json().catch(() => ({}));
   if (!res.ok) {
     const e = obj.error || {};
@@ -359,6 +363,9 @@ function toast(msg, isErr) {
   setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 160); }, isErr ? 3600 : 2200);
 }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+// 拼进 onclick 单引号 JS 字符串字面量的参数必须先 JS 转义再 HTML 转义：
+// esc 的 &#39; 会被浏览器解码还原成 '，导致字符串提前终结（文件名含单引号时按钮失效）
+function jsq(s) { return esc(String(s == null ? "" : s).replace(/\\/g, "\\\\").replace(/'/g, "\\'")); }
 function fmtSize(n) { n = Number(n) || 0; if (n < 1024) return n + " B"; if (n < 1048576) return (n/1024).toFixed(1) + " KB"; return (n/1048576).toFixed(1) + " MB"; }
 function fmtTime(s) { if (!s) return "—"; try { return new Date(s.replace(" ", "T") + "Z").toLocaleString("zh-CN", {hour12: false}); } catch(e) { return s; } }
 function fmtInterval(sec) {
@@ -396,7 +403,7 @@ function workPulseHtml(es, fs) {
   }
   const total = days.reduce((s, d) => s + d.n, 0);
   const bars = days.map(d => {
-    const h = d.n ? Math.max(8, Math.round(d.n / max * 56)) : 4;
+    const h = d.n ? Math.max(8, Math.min(56, Math.round(d.n / max * 56))) : 4;
     return `<div class="bar${d.n ? "" : " zero"}" style="height:${h}px"><span class="tip">${esc(d.label)}</span></div>`;
   }).join("");
   const acts = ((es && es.by_action) || []).slice(0, 6)
@@ -453,12 +460,12 @@ views.sources = async () => {
           ${ghost("play", "扫描", `onclick="scanSource(${s.id})" ${s.enabled ? "" : "disabled"}`)}
           ${ghost("", s.enabled ? "暂停" : "启用", `onclick="toggleSource(${s.id},${s.enabled ? 0 : 1})"`)}
           ${ghost("pencil", "", `onclick="editSource(${s.id})" title="编辑"`)}
-          ${danger("删除", `onclick="delSource(${s.id},'${esc(s.path)}')"`)}
+          ${danger("删除", `onclick="delSource(${s.id},'${jsq(s.path)}')"`)}
         </div>
       </div>`;
     }).join("") : emptyBox("还没有抓取源。点右上「目录源」或「网站源」开始")}</div></div>
     <div class="section"><div class="head"><h2>飞牛已授权目录</h2><span class="count num">${folders.length}</span><span class="hint">点击「建源」快速创建增量同步</span></div>
-    <div class="list">${folders.length ? folders.map(f => `<div class="item">${ic("folder")}<div class="grow"><div class="name" style="font-weight:500">${esc(f.label || f.path)}</div><div class="meta"><span class="mono">${esc(f.path)}</span>${f.readable ? "" : " · <span style='color:var(--danger)'>无读权限</span>"}</div></div><div class="actions">${ghost("plus", "建源", `onclick="newSource('${esc(f.path)}','folder')"`)}</div></div>`).join("") : `<div class="empty" style="text-align:left;padding:14px">${esc(fr.hint || "暂无。请在飞牛「文件管理」里对本应用授权文件夹")}</div>`}</div></div>
+    <div class="list">${folders.length ? folders.map(f => `<div class="item">${ic("folder")}<div class="grow"><div class="name" style="font-weight:500">${esc(f.label || f.path)}</div><div class="meta"><span class="mono">${esc(f.path)}</span>${f.readable ? "" : " · <span style='color:var(--danger)'>无读权限</span>"}</div></div><div class="actions">${ghost("plus", "建源", `onclick="newSource('${jsq(f.path)}','folder')"`)}</div></div>`).join("") : `<div class="empty" style="text-align:left;padding:14px">${esc(fr.hint || "暂无。请在飞牛「文件管理」里对本应用授权文件夹")}</div>`}</div></div>
   </div>`;
 };
 
@@ -471,6 +478,7 @@ function newSource(path, kind) {
   const k = kind === "web" ? "web" : "folder";
   api("/collections").then(r => {
     const cols = r.items || [];
+    if (!cols.length) { toast("请先创建知识库，再来建抓取源", true); go("collections"); return; }   // L11：空库时 select 静默为空，创建必失败，提前拦住
     showModal(k === "web" ? "新建网站抓取源" : "新建目录抓取源", `
       <label>目标知识库</label><select id="mCol">${cols.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
       <label>类型</label><select id="mKind" onchange="toggleSourceKind()">
@@ -563,6 +571,8 @@ async function submitEditSource(id, kind) {
   } catch(e) { toast(e.message, true); }
 }
 async function scanSource(id) {
+  const btns = document.querySelectorAll(`button[onclick*="scanSource(${id})"]`);
+  btns.forEach(b => { b.disabled = true; });
   toast("扫描中…");
   try {
     const r = await api("/sources/" + id + "/scan", {method:"POST"});
@@ -571,7 +581,7 @@ async function scanSource(id) {
       ? `抓取完成：${st.pages||0} 页（${st.added||0} 新增 / ${st.updated||0} 更新 / ${st.skipped||0} 跳过${st.excluded ? " / " + st.excluded + " 排除" : ""}）`
       : `扫描完成：${st.added||0} 新增 / ${st.skipped||0} 已存在 / ${st.excluded ? st.excluded + " 排除 / " : ""}${st.ignored||0} 忽略`;
     toast(msg); render();
-  } catch(e) { toast(e.message, true); }
+  } catch(e) { toast(e.message, true); btns.forEach(b => { b.disabled = false; }); }
 }
 async function toggleSource(id, enabled) {
   try { await api("/sources/" + id, {method:"PATCH", body: JSON.stringify({enabled})}); render(); }
@@ -613,15 +623,20 @@ async function loadKG() {
       return;
     }
     // 力导向布局（纯前端，无依赖）：初始化圆形 → 300 轮斥力+引力迭代
-    const W = wrap.clientWidth || 800, H = 420;
-    const N = nodes.map((n, i) => ({ ...n, x: W / 2 + Math.cos(i / nodes.length * 2 * Math.PI) * Math.min(W, H) / 2.5,
-                                    y: H / 2 + Math.sin(i / nodes.length * 2 * Math.PI) * Math.min(W, H) / 2.5 }));
+    const W = wrap.clientWidth || 800, H = 480;
+    // 布局空间随节点数增长（256+ 节点时约 4 倍画布），配合 SVG viewBox 自适应缩放，
+    // 避免大图全挤在一屏里标签互相覆盖 —— 查看时可用滚轮缩放/拖拽平移（见下）。
+    const spread = Math.max(1, Math.sqrt(nodes.length / 60));
+    const LW = W * spread * 1.6, LH = H * spread * 1.6;
+    const N = nodes.map((n, i) => ({ ...n, x: LW / 2 + Math.cos(i / nodes.length * 2 * Math.PI) * Math.min(LW, LH) / 2.5,
+                                    y: LH / 2 + Math.sin(i / nodes.length * 2 * Math.PI) * Math.min(LW, LH) / 2.5 }));
     const idx = Object.fromEntries(N.map((n, i) => [n.id, i]));
+    const rep = 2600 * spread * spread;   // 斥力与画布同比，保持相对密度稳定
     for (let it = 0; it < 300; it++) {
       for (let i = 0; i < N.length; i++) for (let j = i + 1; j < N.length; j++) {
         const a = N[i], b = N[j];
         let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy || 1;
-        const f = 2600 / d2; const d = Math.sqrt(d2);
+        const f = rep / d2; const d = Math.sqrt(d2);
         a.x += dx / d * f; a.y += dy / d * f; b.x -= dx / d * f; b.y -= dy / d * f;
       }
       for (const e of edges) {
@@ -632,11 +647,11 @@ async function loadKG() {
         a.x += dx / d * f; a.y += dy / d * f; b.x -= dx / d * f; b.y -= dy / d * f;
       }
       for (const n of N) {
-        n.x = Math.max(40, Math.min(W - 40, n.x)); n.y = Math.max(30, Math.min(H - 30, n.y));
+        n.x = Math.max(40, Math.min(LW - 40, n.x)); n.y = Math.max(30, Math.min(LH - 30, n.y));
       }
     }
     const rMax = Math.max(...N.map(n => n.weight || 1), 1);
-    const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;background:var(--panel);border:1px solid var(--line);border-radius:8px">` +
+    const svg = `<svg id="kgSvg" viewBox="0 0 ${LW} ${LH}" style="width:100%;height:480px;background:var(--panel);border:1px solid var(--line);border-radius:8px;cursor:grab">` +
       edges.map(e => { const a = N[idx[e.src_id]], b = N[idx[e.dst_id]]; return a && b ?
         `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--line)" stroke-width="${Math.min(3, 0.6 + (e.weight || 1) * 0.15)}"/>` : ""; }).join("") +
       N.map(n => {
@@ -646,12 +661,40 @@ async function loadKG() {
           <text y="${r + 12}" text-anchor="middle" style="font-size:11px;fill:var(--fg)">${esc(n.name)}</text></g>`;
       }).join("") + "</svg>";
     // pi-lens-ignore: no-inner-html-js, no-inner-html
-    wrap.innerHTML = `<div class="kg-meta"><b>${nodes.length}</b> 实体 · <b>${edges.length}</b> 关联${g.truncated ? " · 仅展示权重前 " + nodes.length + " 名" : ""}</div>` + svg;
+    wrap.innerHTML = `<div class="kg-meta"><b>${nodes.length}</b> 实体 · <b>${edges.length}</b> 关联${g.truncated ? " · 仅展示权重前 " + nodes.length + " 名" : ""}<span class="hint">滚轮缩放 · 拖拽平移 · 点节点看详情</span></div>` + svg;
     state.kgData = { nodes: N, edges };
+    setupKGPanZoom();
   } catch (e) {
     // pi-lens-ignore: no-inner-html-js, no-inner-html
     wrap.innerHTML = `<div class="empty" style="color:var(--danger)">${esc(e.message)}</div>`;
   }
+}
+
+function setupKGPanZoom() {
+  const svg = document.getElementById("kgSvg");
+  if (!svg) return;
+  const vb = svg.viewBox.baseVal;
+  let vx = vb.x, vy = vb.y, vw = vb.width, vh = vb.height;
+  const apply = () => svg.setAttribute("viewBox", `${vx} ${vy} ${vw} ${vh}`);
+  svg.onwheel = (ev) => {
+    ev.preventDefault();
+    const s = ev.deltaY < 0 ? 0.85 : 1 / 0.85;
+    const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+    const p = pt.matrixTransform(svg.getScreenCTM().inverse());   // 指针处的图坐标为缩放中心
+    vx = p.x - (p.x - vx) * s; vy = p.y - (p.y - vy) * s;
+    vw = Math.min(vb.width * 8, vw * s); vh = Math.min(vb.height * 8, vh * s);
+    apply();
+  };
+  let drag = null;
+  svg.onmousedown = (ev) => { drag = { x: ev.clientX, y: ev.clientY, vx, vy }; svg.style.cursor = "grabbing"; };
+  svg.onmousemove = (ev) => {
+    if (!drag) return;
+    const k = vw / svg.clientWidth || 1;
+    vx = drag.vx - (ev.clientX - drag.x) * k; vy = drag.vy - (ev.clientY - drag.y) * k;
+    apply();
+  };
+  window.addEventListener("mouseup", () => { drag = null; svg.style.cursor = "grab"; }, { once: true });
+  svg.ondblclick = () => { vx = vb.x; vy = vb.y; vw = vb.width; vh = vb.height; apply(); };  // 双击复位
 }
 
 async function openEntity(id) {
@@ -831,14 +874,15 @@ views.collections = async () => {
         <div class="stat num">${c.doc_count} 文档<div class="hint">${c.ready_count} 就绪</div></div>
         <div class="actions">
           ${ghost("arrowRight", "打开", `onclick="event.stopPropagation();go('documents',${c.id})"`)}
-          ${(c.member_role || "owner") === "owner" ? ghost("users", "成员", `onclick="event.stopPropagation();openMembers(${c.id},'${esc(c.name)}')"`) : ""}
-          ${(c.member_role || "owner") === "owner" ? danger("删除", `onclick="event.stopPropagation();delCollection(${c.id},'${esc(c.name)}')"`) : ""}
+          ${(c.member_role || "owner") === "owner" ? ghost("users", "成员", `onclick="event.stopPropagation();openMembers(${c.id},'${jsq(c.name)}')"`) : ""}
+          ${(c.member_role || "owner") === "owner" ? danger("删除", `onclick="event.stopPropagation();delCollection(${c.id},'${jsq(c.name)}')"`) : ""}
         </div>
       </div>`).join("") : emptyBox("还没有知识库，点右上「新建知识库」开始")}</div>
   </div>`;
 };
 
 async function openMembers(cid, name) {
+  state.memberName = name || "";
   const [m, users] = await Promise.all([api("/collections/" + cid + "/members"), api("/users").catch(() => ({items: []}))]);
   const roles = ["reader", "editor", "admin"];
   const ROLE_TXT = {reader: "只读", editor: "编辑", admin: "管理"};
@@ -859,7 +903,7 @@ async function openMembers(cid, name) {
 }
 async function addMember(cid) {
   const uid = Number(document.getElementById("mUid").value); if (!uid) { toast("请输入 uid", true); return; }
-  try { await api("/collections/" + cid + "/members", {method:"POST", body: JSON.stringify({uid, role: document.getElementById("mRole").value})}); toast("已添加"); hideModal(); openMembers(cid, ""); }
+  try { await api("/collections/" + cid + "/members", {method:"POST", body: JSON.stringify({uid, role: document.getElementById("mRole").value})}); toast("已添加"); hideModal(); openMembers(cid, state.memberName || ""); }
   catch(e) { toast(e.message, true); }
 }
 async function setMember(cid, uid, role) {
@@ -867,7 +911,7 @@ async function setMember(cid, uid, role) {
   catch(e) { toast(e.message, true); }
 }
 async function delMember(cid, uid) {
-  try { await api("/collections/" + cid + "/members?uid=" + uid, {method:"DELETE"}); toast("已移除"); hideModal(); openMembers(cid, ""); }
+  try { await api("/collections/" + cid + "/members?uid=" + uid, {method:"DELETE"}); toast("已移除"); hideModal(); openMembers(cid, state.memberName || ""); }
   catch(e) { toast(e.message, true); }
 }
 
@@ -902,6 +946,8 @@ views.documents = async () => {
   const q = state.collectionId ? "?collectionId=" + state.collectionId : "";
   const [r, cr] = await Promise.all([api("/documents" + q), api("/collections")]);
   const items = r.items || [];
+  state.lastDocStatuses = items.map(d => d.status);   // 供队列轮询判断
+  const r2 = r.total != null ? r.total : items.length;
   const cols = cr.items || [];
   const colName = state.collectionId ? (cols.find(c => c.id === state.collectionId) || {}).name : "";
   const ST = {ready:0, queued:0, failed:0, empty:0};
@@ -928,10 +974,11 @@ views.documents = async () => {
         ${docBadge(d)}
         <div class="actions">
           ${ghost("layers", "分块", `onclick="viewDoc(${d.id})"`)}
-          ${ghost("refresh", "重新解析", `onclick="reparseDoc(${d.id},'${esc(d.filename)}')" ${d.status==="queued"?"disabled":""}`)}
-          ${danger("删除", `onclick="delDoc(${d.id},'${esc(d.filename)}')"`)}
+          ${ghost("refresh", "重新解析", `onclick="reparseDoc(${d.id},'${jsq(d.filename)}')" ${d.status==="queued"?"disabled":""}`)}
+          ${danger("删除", `onclick="delDoc(${d.id},'${jsq(d.filename)}')"`)}
         </div>
-      </div>`).join("") : emptyBox("暂无文档。拖拽文件到上方，或「抓取网页」")}</div>
+      </div>`).join("") : emptyBox("暂无文档。拖拽文件到上方，或「抓取网页」")}
+      ${r2 > items.length ? `<div class="hint" style="padding:10px 4px">仅显示最近 ${items.length} 篇（共 ${r2} 篇），更多请用检索或按知识库过滤</div>` : ""}</div>
   </div>`;
 };
 
@@ -956,6 +1003,7 @@ views.search = async () => {
 function renderResults(r, q) {
   const items = r.items || [];
   const kn = r.knowledge || [];
+  const total = r.total != null ? r.total : items.length;
   if (!items.length && !kn.length) return `<div class="results-head">「${esc(q)}」无结果</div>` + emptyBox("换个关键词试试；中文按 trigram 匹配，英文不区分大小写");
   const hits = items.reduce((n, it) => n + (it.hits || []).length, 0);
   const colMap = state.colMap || {};
@@ -968,13 +1016,13 @@ function renderResults(r, q) {
         ${k.doc_filename ? `<div class="kdoc">原始文件：<a href="javascript:viewDoc(${k.doc_id})">${ic("file", "sm")} ${esc(k.doc_filename)}</a>${k.source_ref ? ` · ${esc(k.source_ref)}` : ""}</div>` : ""}
       </div>`).join("") : "";
   const docHtml = !items.length ? "" :
-    `<div class="results-head"><b>${items.length}</b> 篇文档 · <b>${hits}</b> 个片段${r.tookMs != null ? ` · 用时 <b>${r.tookMs}</b> ms` : ""}${r.mode ? " · " + esc(r.mode) : ""}</div>` +
+    `<div class="results-head"><b>${items.length}</b> 篇文档 · <b>${hits}</b> 个片段${r.tookMs != null ? ` · 用时 <b>${r.tookMs}</b> ms` : ""}${r.mode ? " · " + esc(r.mode) : ""}${total > items.length ? ` · 仅前 ${items.length} 篇（共 ${total}），可加限定词或选知识库缩小范围` : ""}</div>` +
     items.map(it => {
       const cn = it.collection_name || colMap[it.collectionId] || "";
       return `
       <div class="hit">
         <div class="top"><div class="doc">${ic("file", "sm")} ${esc(it.filename)}</div>${cn ? `<span class="col">${esc(cn)}</span>` : ""}${it.status ? badge(it.status) : ""}</div>
-        ${it.hits.map(h => `<div class="chunk"><span class="seq">#${h.seq}</span><pre>${highlight(h.text, q)}<span class="score">${Number(h.score).toFixed(2)}</span></pre></div>`).join("")}
+        ${it.hits.map(h => `<div class="chunk"><span class="seq">#${h.seq}</span><pre>${highlight(h.text, q)}${Number(h.score) > 0 ? `<span class="score">${Number(h.score).toFixed(2)}</span>` : ""}</pre></div>`).join("")}
       </div>`;
     }).join("");
   return knHtml + docHtml;
@@ -1034,13 +1082,13 @@ function aiPanel(ai) {
   const pkgs = (ai.packages || []).map(p => {
     const ok = p.ok, compat = p.compatible !== false, sys = p.kind === "system";
     let stateBadge, action;
-    if (ok) { stateBadge = '<span class="badge ready">已就绪</span>'; action = ghost("", "测试", `onclick="testOcr('${p.name}')"`) + danger("", "卸载", `onclick="uninstallDep('${p.name}')"`); }
+    if (ok) { stateBadge = '<span class="badge ready">已就绪</span>'; action = ghost("", "测试", `onclick="testOcr('${p.name}')"`) + danger("", "卸载", `onclick="uninstallDep('${jsq(p.name)}')"`); }
     else if (!compat) { stateBadge = '<span class="badge plain">不适用</span>'; action = `<span class="muted" style="font-size:12px">${esc(p.reason || "")}</span>`; }
     else if (sys) { stateBadge = '<span class="badge plain">未安装</span>'; action = p.appcenter_pkg ? btn("download", "前往应用中心", `onclick="openAppcenter('${p.appcenter_pkg}')"`) : `<span class="muted" style="font-size:12px">需从应用中心安装</span>`; }
-    else { stateBadge = '<span class="badge plain">未安装</span>'; action = btn("download", `安装（${esc(p.size_hint || "")}）`, `onclick="installDep('${p.name}')"`); }
+    else { stateBadge = '<span class="badge plain">未安装</span>'; action = btn("download", `安装（${esc(p.size_hint || "")}）`, `onclick="installDep('${jsq(p.name)}')"`); }
     return `<div class="item" style="min-height:44px"><div class="grow"><div class="name">${esc(p.label)} ${stateBadge}${p.version ? ` <span class="mono muted" style="font-size:11px">v${esc(p.version)}</span>` : ""}</div><div class="meta">${esc(p.desc || "")}</div>${!compat && p.reason ? `<div class="meta" style="color:var(--warn)">${esc(p.reason)}</div>` : ""}</div><div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">${action}</div></div>`;
   }).join("") || '<div class="empty" style="padding:12px">无</div>';
-  const drivers = (ai.drivers || []).map(dr => `<div class="item" style="min-height:36px"><div class="grow"><div class="name" style="font-size:13px">${esc(dr.label)} ${dr.installed ? '<span class="badge ready">已装</span>' : '<span class="badge plain">未装</span>'}${dr.version ? ` <span class="mono muted" style="font-size:11px">${esc(dr.version)}</span>` : ""}</div>${dr.needs ? `<div class="meta">需要：${esc(dr.needs)}</div>` : ""}</div>${!dr.installed && dr.appcenter_pkg ? ghost("", "应用中心", `onclick="openAppcenter('${dr.appcenter_pkg}')"`) : ""}</div>`).join("") || '<div class="empty" style="padding:12px">无</div>';
+  const drivers = (ai.drivers || []).map(dr => `<div class="item" style="min-height:36px"><div class="grow"><div class="name" style="font-size:13px">${esc(dr.label)} ${dr.installed ? '<span class="badge ready">已装</span>' : '<span class="badge plain">未装</span>'}${dr.version ? ` <span class="mono muted" style="font-size:11px">${esc(dr.version)}</span>` : ""}</div>${dr.needs ? `<div class="meta">需要：${esc(dr.needs)}</div>` : ""}</div>${!dr.installed && dr.appcenter_pkg ? ghost("", "应用中心", `onclick="openAppcenter('${jsq(dr.appcenter_pkg)}')"`) : ""}</div>`).join("") || '<div class="empty" style="padding:12px">无</div>';
   const runtimes = Object.entries(ai.runtimes || {}).filter(([k, v]) => k !== "_raw").map(([k, v]) => `<span class="badge ${v ? "ready" : "plain"}" title="${esc(k)}">${esc({opencv: "OpenCV", onnxruntime: "onnxruntime", tesseract: "Tesseract", paddleocr_json: "PaddleOCR-json"}[k] || k)}</span>`).join("");
   return `<div class="section"><div class="panel">
     <div class="ph">${ic("cpu")}<h2>AI 能力中心</h2><span class="desc">按本机硬件推荐路线，一键安装用户态依赖</span>${isArm ? '<span class="badge plain">' + esc(d.arch) + '</span>' : ""}</div>
@@ -1063,14 +1111,16 @@ function aiPanel(ai) {
 }
 function openAppcenter(pkg) { if (!pkg) { toast("无应用中心包名", true); return; } toast("已复制应用中心深链：trim://appcenter/driver/" + pkg); try { navigator.clipboard.writeText("trim://appcenter/driver/" + pkg); } catch (e) {} }
 async function installDep(name) {
+  const btns = document.querySelectorAll(`button[onclick*="installDep('${name}')"]`);
+  btns.forEach(b => { b.disabled = true; });
   toast("开始下载安装，可能需要 1~3 分钟…");
   try { const r = await api("/ai/deps/" + name, {method: "POST", body: {action: "install"}}); if (r.kind === "system") { toast(r.message || "请到应用中心安装"); return; } toast("安装完成" + (r.version ? " v" + r.version : "")); render(); }
-  catch (e) { toast("安装失败：" + e.message, true); }
+  catch (e) { toast("安装失败：" + e.message, true); btns.forEach(b => { b.disabled = false; }); }
 }
 async function uninstallDep(name) { try { await api("/ai/deps/" + name, {method: "POST", body: {action: "uninstall"}}); toast("已卸载"); render(); } catch (e) { toast(e.message, true); } }
 
 // ---------- 动作 ----------
-function go(view, collectionId) { state.view = view; if (collectionId !== undefined) state.collectionId = collectionId; render(); }
+function go(view, collectionId) { state.view = view; if (collectionId !== undefined) state.collectionId = collectionId; location.hash = view + (state.collectionId && view === "documents" ? "/" + state.collectionId : ""); render(); }
 function openFetchUrl() {
   api("/collections").then(r => {
     const cols = r.items || [];
@@ -1097,7 +1147,7 @@ async function previewFetchUrl() {
     const r = await api("/fetch", {method:"POST", body: JSON.stringify({url, allowPrivate})});
     box.className = "preview";
     box.textContent = `${r.title || "（无标题）"}\n${r.textLength} 字 · 同站链接 ${r.linkCount}\n\n${(r.text||"").slice(0,400)}`;
-  } catch(e) { box.className = "preview"; box.style.color = "var(--danger)"; box.textContent = "预览失败：" + e.message; }
+  } catch(e) { box.className = "preview err"; box.textContent = "预览失败：" + e.message; }
 }
 async function submitFetchUrl() {
   const url = document.getElementById("mFetchUrl").value.trim();
@@ -1137,9 +1187,23 @@ async function delDoc(id, name) {
 }
 async function viewDoc(id) {
   const r = await api("/documents/" + id + "/chunks?limit=20");
-  showModal("文档分块 · 前 20", (r.items||[]).map(c => `<div class="chunkbox"><span class="n">#${c.seq}</span><pre>${esc(c.text)}</pre></div>`).join("") || '<div class="empty">无分块</div>', [
+  const total = r.total != null ? r.total : (r.items || []).length;
+  const box = (cs) => (cs || []).map(c => `<div class="chunkbox"><span class="n">#${c.seq}</span><pre>${esc(c.text)}</pre></div>`).join("") || '<div class="empty">无分块</div>';
+  showModal("文档分块 · 前 20" + (total > 20 ? `（共 ${total}）` : ""), `<div id="chunkList">${box(r.items)}</div>`, [
+    total > 20 ? ghost("layers", "显示全部", `onclick="viewDocAll(${id},${total})"`) : "",
     ghost("", "关闭", 'onclick="hideModal()"')
   ]);
+}
+async function viewDocAll(id, total) {
+  try {
+    const r = await api("/documents/" + id + "/chunks?limit=" + Math.min(total, 500));
+    const host = document.getElementById("chunkList");
+    if (!host) return;
+    // pi-lens-ignore: no-inner-html-js, no-inner-html（内容全部 esc() 后拼接，与服务端渲染同模式）
+    host.innerHTML = (r.items || []).map(c => `<div class="chunkbox"><span class="n">#${c.seq}</span><pre>${esc(c.text)}</pre></div>`).join("") || '<div class="empty">无分块</div>';
+    const btn = document.querySelector("button[onclick*='viewDocAll']");
+    if (btn) btn.disabled = true;
+  } catch(e) { toast(e.message, true); }
 }
 async function doSearch() {
   const q = document.getElementById("searchQ").value.trim();
@@ -1162,29 +1226,37 @@ async function doSearch() {
   }
 }
 async function searchSuggest() {
-  const q = document.getElementById("searchQ").value;
+  const q = document.getElementById("searchQ").value.trim();
   const box = document.getElementById("searchSuggest");
-  if (!q) { hideSuggest(); return; }
-  try {
-    const r = await api("/search/history?limit=8");
-    const items = (r.items || []).filter(h => h.query.toLowerCase().includes(q.toLowerCase()) && h.query !== q);
-    if (!items.length) { hideSuggest(); return; }
-    // pi-lens-ignore: no-inner-html-js, no-inner-html
-    box.innerHTML = items.map(h => `<div style="padding:8px 12px;cursor:pointer;font-size:13px;display:flex;justify-content:space-between;gap:12px" onmousedown="pickSuggest('${esc(h.query).replace(/'/g, "&#39;")}')">
-      <span>${esc(h.query)}</span><span style="color:var(--muted)">${h.times}次</span></div>`).join("")
-      + `<div style="padding:6px 12px;border-top:1px solid var(--line)"><a style="color:var(--danger);font-size:12px;cursor:pointer" onmousedown="clearHistory()">清除搜索历史</a></div>`;
-    box.style.display = "block";
-  } catch(e) { hideSuggest(); }
+  clearTimeout(state._sugT);
+  // 250ms debounce：每敲一键都打一次 /search/history 太频；空词显示最近历史
+  state._sugT = setTimeout(async () => {
+    try {
+      const r = await api("/search/history?limit=8");
+      let items = r.items || [];
+      if (q) {
+        items = items.filter(h => h.query.toLowerCase().includes(q.toLowerCase()) && h.query !== q);
+      } else if (state._lastSug && Date.now() - state._lastSug < 1500) { return; }
+      state._lastSug = Date.now();
+      if (!items.length) { hideSuggest(); return; }
+      // pi-lens-ignore: no-inner-html-js, no-inner-html
+      box.innerHTML = items.map(h => `<div style="padding:8px 12px;cursor:pointer;font-size:13px;display:flex;justify-content:space-between;gap:12px" onmousedown="pickSuggest('${jsq(h.query)}')">
+        <span>${esc(h.query)}</span><span style="color:var(--muted)">${h.times}次</span></div>`).join("")
+        + `<div style="padding:6px 12px;border-top:1px solid var(--line)"><a style="color:var(--danger);font-size:12px;cursor:pointer" onmousedown="clearHistory()">清除搜索历史</a></div>`;
+      box.style.display = "block";
+    } catch(e) { hideSuggest(); }
+  }, 250);
 }
 function pickSuggest(q) { const el = document.getElementById("searchQ"); el.value = q; hideSuggest(); doSearch(); }
 function hideSuggest() { const b = document.getElementById("searchSuggest"); if (b) b.style.display = "none"; }
 async function clearHistory() { try { await api("/search/history", {method:"DELETE"}); hideSuggest(); toast("已清除"); } catch(e) { toast(e.message, true); } }
 document.addEventListener("click", e => { const b = document.getElementById("searchSuggest"); if (b && !b.contains(e.target) && e.target.id !== "searchQ") hideSuggest(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") hideSuggest(); });
 function renderFacets() {
   const host = document.getElementById("facetHost"); if (!host) return;
   const facets = state.facets;
   const sec = (title, arr, kind) => (arr||[]).length ? `<div><div class="hint" style="margin-bottom:6px">${title}</div>${arr.map(f => `
-    <div class="item" style="min-height:30px;padding:3px 8px;cursor:pointer" onclick="applyFacet('${kind}','${esc(String(f.value))}')">
+    <div class="item" style="min-height:30px;padding:3px 8px;cursor:pointer" onclick="applyFacet('${kind}','${jsq(String(f.value))}')">
       <div class="grow"><span class="mono" style="font-size:12px">${esc(f.label || String(f.value))}</span></div><span class="badge plain">${f.count}</span>
     </div>`).join("")}</div>` : "";
   if (!facets) { host.innerHTML = ""; return; }
@@ -1204,8 +1276,10 @@ async function applyFacet(kind, value) {
 }
 function clearFacet() { state.facetQuery = ""; const el = document.getElementById("searchQ"); el.value = state.lastQuery || ""; doSearch(); }
 function highlight(text, q) {
+  // 只高亮纯词项，跳过 size:>10MB / name:xx / -word 这类运算符片段
+  const terms = q.split(/\s+/).filter(t => t && !t.includes(":") && !t.startsWith("-") && !/[> <="()]/.test(t));
   let out = esc(text);
-  for (const t of q.split(/\s+/).filter(Boolean)) {
+  for (const t of terms) {
     out = out.replace(new RegExp("(" + t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi"), "<mark>$1</mark>");
   }
   return out;
@@ -1308,6 +1382,8 @@ async function uploadFiles(files) {
 async function render() {
   document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("on", a.dataset.view === state.view));
   const main = document.getElementById("main");
+  const keepScroll = main && main.scrollTop;   // 重渲染后恢复滚动位置，动线不跳顶
+  stopQueuePoll();
     // pi-lens-ignore: no-inner-html-js, no-inner-html
   main.innerHTML = skeleton(5);
   try {
@@ -1315,10 +1391,22 @@ async function render() {
     main.innerHTML = await views[state.view]();
     setupUpload();
     if (state.view === "knowledge") loadKG();
+    main.scrollTop = keepScroll || 0;
+    startQueuePollIfPending();
   } catch(e) {
     // pi-lens-ignore: no-inner-html-js, no-inner-html
     main.innerHTML = `<div class="empty" style="color:var(--danger)">加载失败：${esc(e.message)}</div>`;
   }
+}
+
+// 队列自动刷新：文档页存在 queued 文档时 3s 轮询，全部就绪自动停（L1）
+let _pollT = null;
+function stopQueuePoll() { if (_pollT) { clearTimeout(_pollT); _pollT = null; } }
+function startQueuePollIfPending() {
+  stopQueuePoll();
+  if (state.view !== "documents") return;
+  const hasPending = (state.lastDocStatuses || []).some(s => s === "queued" || s === "processing");
+  if (hasPending) _pollT = setTimeout(render, 3000);
 }
 
 // ---------- Modal（直角直显，唯一阴影层）----------
@@ -1349,7 +1437,17 @@ async function loadMe() {
 }
 document.querySelectorAll(".nav a").forEach(a => a.onclick = () => go(a.dataset.view));
 (function(){ const q = document.getElementById("searchQ"); })();
-(async () => { await loadMe(); render(); })();
+function applyHash() {
+  const m = /^#(\w+)(?:\/(\d+))?/.exec(location.hash || "");
+  if (m && (views[m[1]] || m[1] === "overview")) {
+    state.view = m[1];
+    if (m[2]) state.collectionId = Number(m[2]);
+    return true;
+  }
+  return false;
+}
+window.addEventListener("hashchange", () => { if (applyHash()) render(); });
+(async () => { await loadMe(); applyHash(); render(); })();
 </script>
 </body>
 </html>

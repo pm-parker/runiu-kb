@@ -1,5 +1,16 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.12.2 — 2026-12-30
+### 优化：UI/UE 全链路走查打磨 + E2E 队列治理
+- **动线**：hash 路由（刷新/分享保持视图与选中库）、重渲染恢复滚动位置、空知识库时上传/建源/抓取前置守卫引导（不再静默失败）
+- **反馈**：installDep/scanSource 防重复点击（disabled + 完成后 render）、队列有 queued 文档时文档页 3s 自动刷新、全就绪自动停
+- **信息密度**：搜索结果头部显示用时/总命中数与截断提示；文档列表超 50 条显示「仅显示最近 N 篇」；分块弹窗超 20 块可一键显示全部（≤500）
+- **图谱可用性**：布局空间随节点数自适应（不再堆叠）、SVG 平移/缩放（滚轮+拖拽）、重置视图按钮
+- **队列治理（E2E）**：run_e2e 开头轮询清理历史积压测试 fixture（scan.png/e2e.*/语料名等，绝不碰用户真实文档）；关键 wait_ready 窗口 180→420s
+- 视觉：fetch 预览失败态 .preview.err 类（替代 inline color）
+### 验证
+- 测试机 E2E **168/168**；check_ui PASS（232 标识符/114 调用点）；ui_shots 9 视图 0 错误
+
 ## v0.12.0 — 2026-12-25
 ### 新增：LLM 真摘要蒸馏（会话蒸馏质量提升）
 - **LLM 客户端** `fpk/app/llm.py`（纯标准库，镜像 embedder.py 模式）：OpenAI 兼容 /v1/chat/completions；配置存 settings（llmBaseUrl/llmModel/llmApiKey）；configured/chat/ping；隐私边界——prompt 只含元数据（成员/时间/动作分布/检索词/对象引用），不送文档正文
