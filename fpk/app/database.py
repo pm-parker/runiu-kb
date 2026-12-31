@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -75,7 +75,10 @@ CREATE TABLE IF NOT EXISTS document_chunks (
   document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL,
   text TEXT NOT NULL,
-  embedding TEXT
+  embedding TEXT,
+  page INTEGER,
+  t_start REAL,
+  heading TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_document ON document_chunks(document_id);
 
@@ -371,6 +374,14 @@ class Database:
             ")"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ask_logs_uid ON ask_logs(uid, created_at)")
+        # v0.14 原件双视图：chunk 页码/时间/标题锚（老数据 NULL，角标跳转优雅降级）
+        ccols = {r["name"] for r in conn.execute("PRAGMA table_info(document_chunks)").fetchall()}
+        if "page" not in ccols:
+            conn.execute("ALTER TABLE document_chunks ADD COLUMN page INTEGER")
+        if "t_start" not in ccols:
+            conn.execute("ALTER TABLE document_chunks ADD COLUMN t_start REAL")
+        if "heading" not in ccols:
+            conn.execute("ALTER TABLE document_chunks ADD COLUMN heading TEXT")
 
     # ---------------- collections ----------------
     def list_collections(self, uid: int = 0):
@@ -567,13 +578,25 @@ class Database:
 
     # ---------------- chunks ----------------
     def replace_chunks(self, doc_id: int, chunks: list):
-        """chunks: list[str]。替换文档分块并同步 FTS5（触发器自动）。"""
+        """替换文档分块并同步 FTS5（触发器自动）。
+
+        chunks 元素两种形态（v0.14）：
+        - str：旧行为，锚列留 NULL
+        - dict：{text, page?, t_start?, heading?}，带锚（PDF/OCR/音视频/MD）
+        """
         conn = self._conn()
         with self._write_lock:
             conn.execute("DELETE FROM document_chunks WHERE document_id = ?", (doc_id,))
+            rows = []
+            for i, c in enumerate(chunks):
+                if isinstance(c, str):
+                    rows.append((doc_id, i, c, None, None, None))
+                else:
+                    rows.append((doc_id, i, str(c.get("text") or ""),
+                                 c.get("page"), c.get("t_start"), c.get("heading")))
             conn.executemany(
-                "INSERT INTO document_chunks(document_id, seq, text) VALUES (?, ?, ?)",
-                [(doc_id, i, t) for i, t in enumerate(chunks)],
+                "INSERT INTO document_chunks(document_id, seq, text, page, t_start, heading) VALUES (?, ?, ?, ?, ?, ?)",
+                rows,
             )
             conn.commit()
 
@@ -587,10 +610,34 @@ class Database:
     def list_chunks(self, doc_id: int, limit: int = 100):
         conn = self._conn()
         rows = conn.execute(
-            "SELECT id, seq, text, embedding FROM document_chunks WHERE document_id = ? ORDER BY seq LIMIT ?",
+            "SELECT id, seq, text, embedding, page, t_start, heading FROM document_chunks WHERE document_id = ? ORDER BY seq LIMIT ?",
             (doc_id, limit),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def document_toc(self, doc_id: int):
+        """可检索目录：聚合 chunk 锚（页码/时间/标题），无锚时退化为 seq 分段。"""
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT seq, page, t_start, heading, text FROM document_chunks "
+            "WHERE document_id = ? ORDER BY seq LIMIT 500",
+            (doc_id,),
+        ).fetchall()
+        items = []
+        last_heading = None
+        for r in rows:
+            h = (r["heading"] or "").strip() or None
+            if h and h != last_heading:
+                items.append({"seq": r["seq"], "label": h, "page": r["page"], "tStart": r["t_start"]})
+                last_heading = h
+            elif r["page"] and (not items or items[-1].get("page") != r["page"]):
+                items.append({"seq": r["seq"], "label": "第 %d 页" % r["page"], "page": r["page"], "tStart": r["t_start"]})
+        if not items and rows:
+            # 无任何锚：按 20 块一段生成粗目录
+            items = [{"seq": r["seq"], "label": "分段 %d" % (r["seq"] // 20 + 1),
+                      "page": None, "tStart": None}
+                     for r in rows if r["seq"] % 20 == 0]
+        return items
 
     def chunks_without_embedding(self, limit: int = 500):
         conn = self._conn()

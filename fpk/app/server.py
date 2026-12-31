@@ -226,6 +226,30 @@ def document_chunks(doc_id: int, q: dict):
     return {"items": _db.list_chunks(doc_id, limit=_q_int(q, "limit", 100))}
 
 
+def document_raw_path(doc_id: int) -> str:
+    """原件路径：优先 source_path（目录抓取副本/网页副本），回落 uploads/。找不到返回空串。"""
+    d = _db.get_document(doc_id)
+    if not d:
+        raise ApiError("DOCUMENT_NOT_FOUND", "文档不存在", 404, documentId=doc_id)
+    for cand in (d.get("source_path") or "", ""):
+        if cand and os.path.isfile(cand):
+            return cand
+    # uploads/ 兜底：sha 前缀匹配
+    sha = d.get("sha256") or ""
+    try:
+        for fn in os.listdir(UPLOAD_DIR):
+            if sha and fn.startswith(sha[:12]):
+                return os.path.join(UPLOAD_DIR, fn)
+    except OSError:
+        pass
+    return ""
+
+
+def document_toc(doc_id: int):
+    _db.get_document(doc_id) or (_ for _ in ()).throw(ApiError("DOCUMENT_NOT_FOUND", "文档不存在", 404, documentId=doc_id))
+    return {"items": _db.document_toc(doc_id)}
+
+
 def upload_document(body: dict):
     """body: {collectionId, filename, content(base64), contentType}。
     也支持 multipart（见 Handler._read_multipart）。"""
@@ -808,6 +832,29 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
 
+    def _send_file(self, path: str):
+        """发送原件文件（inline 预览）。MIME 按扩展名白名单，未知类型按 octet-stream（浏览器会下载而非执行）。"""
+        import mimetypes
+        mt, _ = mimetypes.guess_type(path)
+        if not mt:
+            mt = "application/octet-stream"
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            raise ApiError("RAW_READ_FAILED", "原件读取失败：%r" % e, 500) from e
+        self.send_response(200)
+        self.send_header("Content-Type", mt)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", "inline")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, max-age=3600")
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
     def _json(self, obj, code=200):
         self._send(code, obj)
 
@@ -1123,6 +1170,16 @@ class Handler(BaseHTTPRequestHandler):
         if r1 and r2 == "chunks" and method == "GET":
             self._require(self._doc_collection(self._int(r1, "documentId")), "reader")
             return self._json(document_chunks(self._int(r1, "documentId"), q))
+        if r1 and r2 == "raw" and method == "GET":
+            # v0.14 原件预览（PDF Quick Look / 图片 / 音视频）：流式回原件
+            self._require(self._doc_collection(self._int(r1, "documentId")), "reader")
+            path = document_raw_path(self._int(r1, "documentId"))
+            if not path:
+                raise ApiError("RAW_NOT_FOUND", "原件文件不存在（目录抓取文档可能已被移动或删除）", 404)
+            return self._send_file(path)
+        if r1 and r2 == "toc" and method == "GET":
+            self._require(self._doc_collection(self._int(r1, "documentId")), "reader")
+            return self._json(document_toc(self._int(r1, "documentId")))
         if r1 and r2 == "reparse" and method == "POST":
             self._require(self._doc_collection(self._int(r1, "documentId")), "editor")
             return self._reply(self, reparse_document(self._int(r1, "documentId")))

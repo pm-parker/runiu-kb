@@ -82,3 +82,28 @@ def chunk_text(text: str, size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT
         else:
             out.append(prev_tail + cur)
     return out
+
+def chunk_segments(segments: list, size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_CHUNK_OVERLAP) -> list:
+    """带锚分段 → chunk dict 列表 [{text, page?, t_start?, heading?}]。
+
+    segments: [(anchor, text)]，anchor 为 dict（{page}/{heading}）或 None。
+    小段（<=size）整段一块保留锚；大段用 chunk_text 切，锚只标首块。
+    """
+    out = []
+    for anchor, text in segments:
+        text = (text or "").strip()
+        if not text:
+            continue
+        pieces = chunk_text(text, size, overlap)
+        for j, p in enumerate(pieces):
+            d = {"text": p}
+            # 锚是区间属性：段被切碎时全部块继承页码/时间；标题只在首块标（后续块属于同标题下，无需重复）
+            if anchor:
+                if anchor.get("page") is not None:
+                    d["page"] = anchor["page"]
+                if anchor.get("t_start") is not None:
+                    d["t_start"] = anchor["t_start"]
+                if anchor.get("heading") and j == 0:
+                    d["heading"] = anchor["heading"]
+            out.append(d)
+    return out

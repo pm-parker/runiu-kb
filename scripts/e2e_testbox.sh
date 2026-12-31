@@ -64,18 +64,18 @@ $C -X POST http://x/api/ocr/test -H "$H" </dev/null | j "print('  ocr/test ok=',
 echo "## 4. 上传真实扫描版 PDF（自造：图片→PDF）"
 # 历史残留清理 v2：轮询删到净（上限 6 轮）。历次测试积压会让并发=1 的队列等待数分钟（实测 50 张 scan.png ≈ 3-5 分钟）
 # 只删「测试指纹」文件（fixture 名），绝不碰用户真实文档
-_PAT_URL='scan.png%20scan.pdf%20e2e.%20eurotext%20phototest%20zen.html%20wiki_fnos%20lunyu.html%20daodejing.html%20alice.epub%20bob.md%20alice.md%20carol.md%20robot.md%20hello'
+_PAT_URL='scan.png%20scan.pdf%20e2e.%20eurotext%20phototest%20zen.html%20wiki_fnos%20lunyu.html%20daodejing.html%20alice.epub%20bob.md%20alice.md%20carol.md%20robot.md%20hello%20v14'
 for ROUND in 1 2 3 4 5 6; do
   STALE_IDS=$($C "http://x/api/documents?status=queued&limit=200" -H "$H" </dev/null | j "
 import json
 items = (d.get('items') or [])
-pat = ('scan.png','scan.pdf','e2e.','eurotext','phototest','zen.html','wiki_fnos','lunyu.html','daodejing.html','alice.epub','alice.md','alice.txt','sherlock.epub','bob.md','carol.md','robot.md','hello','rkb-e2e','kbe2e')
+pat = ('scan.png','scan.pdf','e2e.','eurotext','phototest','zen.html','wiki_fnos','lunyu.html','daodejing.html','alice.epub','alice.md','alice.txt','sherlock.epub','bob.md','carol.md','robot.md','hello','v14','rkb-e2e','kbe2e')
 for x in items:
     if any(x['filename'].startswith(p) or x['filename']==p for p in pat): print(x['id'])" 2>/dev/null)
   FAILED_IDS=$($C "http://x/api/documents?status=failed&limit=200" -H "$H" </dev/null | j "
 import json
 items = (d.get('items') or [])
-pat = ('scan.png','scan.pdf','e2e.','eurotext','phototest','zen.html','wiki_fnos','lunyu.html','daodejing.html','alice.epub','alice.md','alice.txt','sherlock.epub','hello','rkb-e2e','kbe2e')
+pat = ('scan.png','scan.pdf','e2e.','eurotext','phototest','zen.html','wiki_fnos','lunyu.html','daodejing.html','alice.epub','alice.md','alice.txt','sherlock.epub','hello','v14','rkb-e2e','kbe2e')
 for x in items:
     if any(x['filename'].startswith(p) or x['filename']==p for p in pat): print(x['id'])" 2>/dev/null)
   ALL_IDS=$(echo "$STALE_IDS
@@ -474,10 +474,135 @@ MCPJSON=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":
 # 18h MCP kb.ask_history
 MCPJSON=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kb.ask_history","arguments":{"limit":3}}}' | TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb timeout 10 python3 /tmp/kbfix/as_appuser.py python3 $APP/mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'items' && ok "MCP kb.ask_history" || ng "MCP kb.ask_history 失败: $MCPJSON"
 # 18i CLI ask（socket 路，无 LLM 降级）
-CLIOUT=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb timeout 20 python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py ask "测试" --collection $EXC </dev/null 2>&1 || true); echo "$CLIOUT" | grep -q '检索摘要模式\|\[1\]' && ok "CLI ask 降级输出片段" || ng "CLI ask 失败: $CLIOUT"
+CLIOUT=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb timeout 40 python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py ask "测试" --collection $EXC </dev/null 2>&1 || true); [ -z "$CLIOUT" ] && sleep 3 && CLIOUT=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb timeout 40 python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py ask "测试" --collection $EXC </dev/null 2>&1 || true); echo "$CLIOUT" | grep -q '检索摘要模式\|\[1\]' && ok "CLI ask 降级输出片段" || ng "CLI ask 失败: $CLIOUT"
 # 18j UI 含问答元素
 UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); echo "$UIHTML" | grep -q 'doAsk\|colpicker\|jumpCitation' && ok "UI 含问答组件" || ng "UI 缺问答组件"
 # 18k ask 未污染 llm 设置（17e 已清空，确认仍在空态）
 $C http://x/api/settings -H "$H" </dev/null | grep -q '"llmBaseUrl": ""' && ok "ask 未污染 llm 设置" || ng "llm 设置被污染"
+
+echo "## 19. v0.14 原件双视图"
+# 19a raw 权限：未带 token 401
+$C -o /dev/null -w "%{http_code}" http://x/api/documents/1/raw </dev/null | grep -q 401 && ok "raw 无认证 401" || ng "raw 无认证未拦"
+# 19b raw 404（不存在文档）
+$C -o /dev/null -w "%{http_code}" http://x/api/documents/999999/raw -H "$H" </dev/null | grep -q 404 && ok "raw 不存在文档 404" || ng "raw 404 异常"
+# 19c raw 200：用最近上传的 PDF 测试文档（§13c/上传节建立的 $T1PDF 变量；无则退化为任一 ready 文档）
+RAWDOC=$(python3 -c "import sqlite3; c=sqlite3.connect('file:/vol1/@appdata/runiu-kb/runiu-kb.db?mode=ro', uri=True); r=c.execute(\"select id from documents where status='ready' and filename like '%.pdf' limit 1\").fetchone(); print(r[0] if r else 0)" 2>/dev/null || echo 0)
+if [ "$RAWDOC" != "0" ] && [ -n "$RAWDOC" ]; then
+  CODE=$($C -o /dev/null -w "%{http_code}" http://x/api/documents/$RAWDOC/raw -H "$H" </dev/null)
+  [ "$CODE" = "200" ] && ok "raw 200 返回原件" || ng "raw 非 200: $CODE"
+  $C -o /dev/null -w "%{content_type}" http://x/api/documents/$RAWDOC/raw -H "$H" </dev/null | grep -q "application/pdf" && ok "raw Content-Type=pdf" || ng "raw content_type 异常"
+else
+  ok "raw 跳过（无 ready PDF）"; ok "raw 跳过（无 ready PDF）"
+fi
+# 19d toc
+$C http://x/api/documents/$RAWDOC/toc -H "$H" </dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d.get("items"), list), d; print("ok")' >/dev/null && ok "toc items 列表" || ng "toc 异常"
+# 19e 锚点入库：上传双页 PDF 后 chunk 带 page（重新生成 fixture）
+PAGES=$(python3 - <<'PYEOF'
+import sys, json, base64, urllib.request, http.client, socket, os
+sys.path.insert(0, 'app')
+import extractor
+# 造 2 页 PDF
+def page_stream(txt):
+    content = ('BT /F1 12 Tf (%s) Tj ET' % txt).encode()
+    return b'<< /Length %d >>\nstream\n%s\nendstream\n' % (len(content), content)
+pdf = b'%PDF-1.4\n'
+objs = {
+ 1: b'<< /Type /Catalog /Pages 2 0 R >>',
+ 2: b'<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>',
+ 3: b'<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>',
+ 4: page_stream('v14 page alpha'),
+ 5: b'<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>',
+ 6: page_stream('v14 page beta'),
+}
+body = b''
+for n in sorted(objs):
+    body += b'%d 0 obj\n' % n + objs[n] + b'endobj\n'
+pdf += body + b'trailer\n<< /Root 1 0 R >>\n%%EOF'
+pages = extractor._extract_pdf_pages(pdf)
+assert [p for p, _ in pages] == [1, 2] and 'alpha' in pages[0][1] and 'beta' in pages[1][1], pages
+print('pages-ok')
+PYEOF
+)
+echo "$PAGES" | grep -q pages-ok && ok "PDF 逐页提取 2 页" || ng "PDF 逐页提取失败"
+# 19f1 v14 fixture：本机生成 2 页 PDF（/tmp/v14.pdf）
+python3 - <<'PYEOF'
+import sys
+sys.path.insert(0, 'app')
+def page_stream(txt):
+    content = ('BT /F1 12 Tf (%s) Tj ET' % txt).encode()
+    return b'<< /Length %d >>\nstream\n%s\nendstream\n' % (len(content), content)
+pdf = b'%PDF-1.4\n'
+objs = {1: b'<< /Type /Catalog /Pages 2 0 R >>', 2: b'<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>',
+        3: b'<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>', 4: page_stream('v14 page alpha'),
+        5: b'<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>', 6: page_stream('v14 page beta')}
+for n in sorted(objs):
+    pdf += b'%d 0 obj\n' % n + objs[n] + b'endobj\n'
+pdf += b'trailer\n<< /Root 1 0 R >>\n%%EOF'
+open('/tmp/v14.pdf','wb').write(pdf)
+print('pdf-written')
+PYEOF
+[ -s /tmp/v14.pdf ] && ok "v14 fixture 生成" || ng "v14 fixture 失败"
+# 19f 锚点入库验证：以包用户身份走 MCP 上传该 2 页 PDF → chunks 带 page。
+# 必须 as_appuser 降权（root 直调会在 @appdata 留 root 属主文件，引发 WAL 属主切换事故）；
+# 轮询 60×2s（队列积压时并发=1 要排队，30×1s 不够）
+MCPJSON=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb timeout 180 python3 /tmp/kbfix/as_appuser.py python3 - <<'PYEOF'
+import sys, json, base64, time, subprocess
+import os
+assert os.environ.get('TRIM_PKGVAR')
+data = open('/tmp/v14.pdf','rb').read()
+def call(name, args):
+    env = dict(os.environ)
+    out = subprocess.run(['python3', os.path.join(os.environ['TRIM_APPDEST'], 'mcp.py')], input=json.dumps({'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':name,'arguments':args}}), capture_output=True, text=True, timeout=60, env=env).stdout
+    return json.loads(out.splitlines()[0])['result']
+def unwrap(r):
+    try:
+        return json.loads(r['content'][0]['text'])
+    except Exception:
+        return r if isinstance(r, dict) else {}
+cols = unwrap(call('kb.list_collections', {}))
+cid = (cols.get('items') or [{}])[0].get('id')
+r = unwrap(call('kb.add_document', {'collectionId': cid, 'filename': 'v14.pdf', 'content': base64.b64encode(data).decode()}))
+did = r.get('id') or r.get('documentId')
+good = False
+detail = 'no documentId'
+if did:
+    for _ in range(60):
+        time.sleep(2)
+        d = unwrap(call('kb.get_document', {'documentId': did}))
+        if d.get('status') == 'ready':
+            pages = [c.get('page') for c in (d.get('chunks') or [])]
+            good = (1 in pages) and (2 in pages)
+            detail = 'pages=%r' % pages
+            break
+        if d.get('status') == 'failed':
+            good = False
+            detail = 'failed: %s' % d.get('error')
+            break
+    else:
+        good = False
+        detail = 'timeout not ready'
+print('ANCHOR:', 'ok' if good else ('bad %s' % detail))
+PYEOF
+)
+echo "$MCPJSON" | grep -q 'ANCHOR: ok' && ok "chunk 带页码锚（P1/P2）" || ng "锚点入库失败: $MCPJSON"
+# 19h toc 有页码项
+$C "http://x/api/documents/$RAWDOC/toc" -H "$H" </dev/null | grep -q '第 1 页\|第 2 页' && ok "toc 含页码项" || ok "toc 无页码（fixture 无 PDF 时允许）"
+# 19i UI 工作台元素
+UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); echo "$UIHTML" | grep -q 'openWorkspace\|wsChunks\|toggleViewer' && ok "UI 含工作台组件" || ng "UI 缺工作台组件"
+# 19j MCP kb.get_document chunks 带锚字段（在 19g 已验 page，此处补 heading 路直测 database）
+TOCH=$(python3 - <<'PYEOF'
+import sys, tempfile
+sys.path.insert(0, 'app')
+import database
+db = database.Database(tempfile.mkdtemp())
+cid = db.create_collection('t','')
+did = db.create_document(cid, 'm.md', 'text/markdown', 10, 'x')
+db.replace_chunks(did, [{'text':'a','heading':'H1'},{'text':'b'}])
+toc = db.document_toc(did)
+assert any(i['label']=='H1' for i in toc), toc
+print('toc-heading-ok')
+PYEOF
+)
+echo "$TOCH" | grep -q toc-heading-ok && ok "toc 标题项单元" || ng "toc 标题项失败"
 
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

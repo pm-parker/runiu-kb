@@ -246,6 +246,32 @@ mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
 .chunkbox.hit-cite{background:var(--brand-weak);outline:1px solid var(--brand);border-radius:4px;padding:8px 6px}
 .chunkbox .n{font-size:11px;color:var(--faint);margin-right:8px;font-variant-numeric:tabular-nums}
 .chunkbox pre{white-space:pre-wrap;word-break:break-word;font:inherit;color:var(--text2)}
+/* v0.14 双视图工作台 */
+.ws-bg{position:fixed;inset:0;background:var(--bg);z-index:60;display:flex;flex-direction:column;animation:fade var(--dur) var(--ease)}
+.ws-top{display:flex;align-items:center;height:48px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--surface);gap:10px}
+.ws-top h2{font-size:14px;font-weight:600;color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-body{flex:1;display:flex;min-height:0}
+.ws-left{width:44%;min-width:320px;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.ws-mid{flex:1;display:flex;flex-direction:column;background:var(--surface2)}
+.ws-right{width:260px;border-left:1px solid var(--line);background:var(--surface);overflow:auto;padding:14px;display:none}
+.ws-right.open{display:block}
+.ws-filter{padding:10px 14px;border-bottom:1px solid var(--line)}
+.ws-filter input{width:100%}
+.ws-chunks{flex:1;overflow:auto;padding:6px 14px}
+.ws-chunks .chunkbox{padding:10px 4px;cursor:pointer}
+.ws-chunks .chunkbox:hover{background:var(--surface2)}
+.ws-anchor{font-size:11px;color:var(--brand);font-weight:600;margin-right:6px}
+.ws-viewer{flex:1;overflow:hidden;display:flex;flex-direction:column}
+.ws-viewer iframe,.ws-viewer embed{flex:1;width:100%;height:100%;border:none;background:#fff}
+.ws-viewer img{max-width:100%;max-height:100%;object-fit:contain;margin:auto}
+.ws-viewer video{max-width:100%;max-height:100%;margin:auto}
+.ws-empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px}
+.ws-toc{max-height:38%;overflow:auto;border-bottom:1px solid var(--line);padding:8px 0}
+.ws-toc a{display:block;padding:5px 14px;font-size:12px;color:var(--text2);text-decoration:none;cursor:pointer}
+.ws-toc a:hover{background:var(--surface2);color:var(--brand)}
+.ws-meta{font-size:12px;color:var(--muted);line-height:1.9}
+.ws-meta b{color:var(--text2);font-weight:600}
+@media (max-width:720px){.ws-left{width:100%;border-right:none}.ws-mid,.ws-right{display:none}.ws-mid.mobile-open{display:flex;position:fixed;inset:48px 0 0 0;z-index:5}.ws-body{position:relative}}
 .preview{font-size:12px;color:var(--text);background:var(--surface2);border:1px solid var(--line);border-radius:4px;padding:8px 10px;max-height:180px;overflow:auto;white-space:pre-wrap;margin-top:10px;line-height:1.5}
 .preview.muted{color:var(--muted)}
 .preview.err{color:var(--danger);border-color:var(--danger)}
@@ -1080,21 +1106,9 @@ function jumpCitation(n) {
   openCitation(c.documentId, c.chunkId, c.seq);
 }
 
-// 定位引用：打开文档分块弹窗并高亮目标块（v0.14 双视图前的过渡交互）
+// 定位引用：打开双视图工作台并高亮目标块（v0.14）
 async function openCitation(docId, chunkId, seq) {
-  try {
-    const d = await api("/documents/" + docId);
-    const r = await api("/documents/" + docId + "/chunks?limit=200");
-    const items = (r.items||[]);
-    const total = r.total != null ? r.total : items.length;
-    const box = (cs) => (cs||[]).map(c => `<div class="chunkbox${c.id===chunkId||c.seq===seq?" hit-cite":""}" id="chunk-${c.seq}"><span class="n">#${c.seq}</span><pre>${esc(c.text)}</pre></div>`).join("") || '<div class="empty">无分块</div>';
-    showModal(`原文定位 · ${esc(d.filename||"")}`, `<div id="chunkList">${box(items)}</div>`, [
-      total > items.length ? ghost("layers", "显示全部", `onclick="viewDocAll(${docId},${total})"`) : "",
-      ghost("", "关闭", 'onclick="hideModal()"')
-    ]);
-    const el = document.getElementById("chunk-" + seq);
-    if (el) el.scrollIntoView({block: "center"});
-  } catch(e) { toast(e.message, true); }
+  await viewDoc(docId, seq);
 }
 
 async function doAsk() {
@@ -1301,25 +1315,170 @@ async function delDoc(id, name) {
   if (!confirm("删除文档「" + name + "」？")) return;
   try { await api("/documents/" + id, {method:"DELETE"}); toast("已删除"); render(); } catch(e) { toast(e.message, true); }
 }
-async function viewDoc(id) {
-  const r = await api("/documents/" + id + "/chunks?limit=20");
-  const total = r.total != null ? r.total : (r.items || []).length;
-  const box = (cs) => (cs || []).map(c => `<div class="chunkbox"><span class="n">#${c.seq}</span><pre>${esc(c.text)}</pre></div>`).join("") || '<div class="empty">无分块</div>';
-  showModal("文档分块 · 前 20" + (total > 20 ? `（共 ${total}）` : ""), `<div id="chunkList">${box(r.items)}</div>`, [
-    total > 20 ? ghost("layers", "显示全部", `onclick="viewDocAll(${id},${total})"`) : "",
-    ghost("", "关闭", 'onclick="hideModal()"')
-  ]);
-}
-async function viewDocAll(id, total) {
+// ---------- v0.14 双视图工作台 ----------
+let WS = { docId: null, chunks: [], toc: [], meta: null, citeSeq: null };
+
+async function viewDoc(id, citeSeq) {
   try {
-    const r = await api("/documents/" + id + "/chunks?limit=" + Math.min(total, 500));
-    const host = document.getElementById("chunkList");
-    if (!host) return;
-    // pi-lens-ignore: no-inner-html-js, no-inner-html（内容全部 esc() 后拼接，与服务端渲染同模式）
-    host.innerHTML = (r.items || []).map(c => `<div class="chunkbox"><span class="n">#${c.seq}</span><pre>${esc(c.text)}</pre></div>`).join("") || '<div class="empty">无分块</div>';
-    const btn = document.querySelector("button[onclick*='viewDocAll']");
-    if (btn) btn.disabled = true;
+    const [doc, chunks, toc] = await Promise.all([
+      api("/documents/" + id),
+      api("/documents/" + id + "/chunks?limit=500"),
+      api("/documents/" + id + "/toc")
+    ]);
+    WS = { docId: id, chunks: chunks.items || [], toc: toc.items || [], meta: doc, citeSeq: citeSeq || null };
+    openWorkspace();
   } catch(e) { toast(e.message, true); }
+}
+
+function openWorkspace() {
+  const d = WS.meta || {};
+  const bg = document.createElement("div");
+  bg.className = "ws-bg"; bg.id = "wsBg";
+  bg.innerHTML = `
+    <div class="ws-top">
+      ${ghost("x", "", 'onclick="closeWorkspace()"')}
+      <h2>${esc(d.filename || "")}</h2>
+      <span class="crumb">${esc(colName(d.collection_id))} · ${d.chunk_count || (WS.chunks.length)} 块</span>
+      ${ghost("panel", "详情", 'onclick="toggleWsRight()"')}
+      ${d.source_path || d.sha256 ? ghost("eye", "原件", 'onclick="toggleViewer()"') : ""}
+    </div>
+    <div class="ws-body">
+      <div class="ws-left">
+        <div class="ws-filter"><input id="wsFilter" placeholder="在分块中检索…" oninput="wsFilterChunks(this.value)"></div>
+        <div class="ws-chunks" id="wsChunks"></div>
+      </div>
+      <div class="ws-mid" id="wsMid">
+        <div class="ws-viewer" id="wsViewer"><div class="ws-empty">点右上「原件」查看 PDF / 图片预览</div></div>
+      </div>
+      <div class="ws-right" id="wsRight"></div>
+    </div>`;
+  document.body.appendChild(bg);
+  renderWsChunks();
+  renderWsToc();
+  renderWsMeta();
+  if (WS.citeSeq != null) setTimeout(() => wsJumpSeq(WS.citeSeq), 60);
+  document.onkeydown = (e) => { if (e.key === "Escape") closeWorkspace(); };
+}
+
+function colName(cid) {
+  return (state.colMap || {})[cid] || ("库 #" + cid);
+}
+
+function renderWsChunks(filter) {
+  const host = document.getElementById("wsChunks");
+  if (!host) return;
+  const f = (filter || "").trim().toLowerCase();
+  const items = WS.chunks.filter(c => !f || (c.text || "").toLowerCase().includes(f));
+  // pi-lens-ignore: no-inner-html-js, no-inner-html（esc 后拼接）
+  host.innerHTML = items.map(c => {
+    const anchor = c.page ? `<span class="ws-anchor">P${c.page}</span>` : (c.t_start != null ? `<span class="ws-anchor">${fmtT(c.t_start)}</span>` : "");
+    const h = c.heading ? `<div style="font-size:11px;color:var(--muted);margin-bottom:2px">${esc(c.heading)}</div>` : "";
+    return `<div class="chunkbox" id="wsC${c.seq}" onclick="wsViewerJump(${c.seq})">${anchor}${h}<pre>${esc(c.text)}</pre></div>`;
+  }).join("") || '<div class="empty">无匹配分块</div>';
+}
+
+function fmtT(s) {
+  const m = Math.floor(s / 60), ss = Math.floor(s % 60);
+  return m + ":" + String(ss).padStart(2, "0");
+}
+
+function wsFilterChunks(v) { renderWsChunks(v); }
+
+function renderWsToc() {
+  // TOC 放在详情面板顶部（面板打开时可见）；这里先存着
+  WS.tocHtml = (WS.toc || []).map(t =>
+    `<a onclick="wsJumpSeq(${t.seq})">${esc(t.label)}${t.page ? ' · P' + t.page : ""}</a>`).join("") || '<div class="crumb" style="padding:5px 14px">无目录</div>';
+  const host = document.getElementById("wsRight");
+  if (host && host.classList.contains("open")) injectToc();
+}
+
+function injectToc() {
+  const host = document.getElementById("wsRight");
+  if (!host) return;
+  const old = document.getElementById("wsTocBox");
+  if (old) old.remove();
+  const box = document.createElement("div");
+  box.className = "ws-toc"; box.id = "wsTocBox";
+  box.innerHTML = `<div class="crumb" style="padding:2px 14px 6px">目录</div>` + WS.tocHtml;
+  host.prepend(box);
+}
+
+function renderWsMeta() {
+  const host = document.getElementById("wsRight");
+  if (!host) return;
+  const d = WS.meta || {};
+  // pi-lens-ignore: no-inner-html-js, no-inner-html
+  host.innerHTML = `<div class="ws-meta">
+    <div><b>文件</b> ${esc(d.filename || "")}</div>
+    <div><b>知识库</b> ${esc(colName(d.collection_id))}</div>
+    <div><b>类型</b> ${esc(d.content_type || "未知")}</div>
+    <div><b>大小</b> <span class="num">${fmtSize(d.size_bytes)}</span></div>
+    <div><b>入库</b> ${esc(fmtTime(d.created_at))}</div>
+    <div><b>状态</b> ${esc(d.status || "")}${d.note ? " · " + esc(d.note) : ""}</div>
+    ${d.source_url ? `<div><b>来源</b> <a href="${esc(d.source_url)}" target="_blank" rel="noopener" style="color:var(--brand)">${esc(d.source_url.slice(0, 40))}</a></div>` : ""}
+  </div>`;
+}
+
+function toggleWsRight() {
+  const host = document.getElementById("wsRight");
+  if (!host) return;
+  host.classList.toggle("open");
+  if (host.classList.contains("open")) injectToc();
+}
+
+function toggleViewer() {
+  const mid = document.getElementById("wsMid");
+  const v = document.getElementById("wsViewer");
+  if (!mid || !v) return;
+  if (mid.style.display === "none") { mid.style.display = ""; return; }
+  const d = WS.meta || {};
+  const isImg = (d.content_type || "").startsWith("image/");
+  const isVideo = (d.content_type || "").startsWith("video/") || /\.(mp4|mkv|mov|webm|avi)$/i.test(d.filename || "");
+  const isAudio = (d.content_type || "").startsWith("audio/") || /\.(mp3|wav|m4a|flac|ogg)$/i.test(d.filename || "");
+  const isPdf = (d.content_type || "").includes("pdf") || /\.pdf$/i.test(d.filename || "");
+  let html = "";
+  if (isPdf) html = `<embed src="/api/documents/${WS.docId}/raw#toolbar=1&view=FitH" type="application/pdf">`;
+  else if (isImg) html = `<img src="/api/documents/${WS.docId}/raw" alt="原件">`;
+  else if (isVideo || isAudio) html = isVideo
+    ? `<video controls src="/api/documents/${WS.docId}/raw"></video>`
+    : `<audio controls src="/api/documents/${WS.docId}/raw" style="width:90%"></audio>`;
+  else html = `<div class="ws-empty">该格式暂无内嵌预览，可 <a href="/api/documents/${WS.docId}/raw" target="_blank" rel="noopener" style="color:var(--brand)">新窗口打开原件</a></div>`;
+  v.innerHTML = html;  // pi-lens-ignore: no-inner-html-js, no-inner-html（静态模板 + 数字 id）
+}
+
+function wsViewerJump(seq) {
+  // 点分块 → 原件跳页/跳时间（有锚时）
+  const c = WS.chunks.find(x => x.seq === seq);
+  if (!c) return;
+  const d = WS.meta || {};
+  const isPdf = (d.content_type || "").includes("pdf") || /\.pdf$/i.test(d.filename || "");
+  const isMedia = (d.content_type || "").startsWith("video/") || (d.content_type || "").startsWith("audio/");
+  if (isPdf && c.page) {
+    toggleViewer();
+    const v = document.getElementById("wsViewer");
+    if (v) v.innerHTML = `<embed src="/api/documents/${WS.docId}/raw#page=${c.page}" type="application/pdf">`;  // pi-lens-ignore: no-inner-html-js, no-inner-html
+  } else if (isMedia && c.t_start != null) {
+    const el = document.querySelector("#wsViewer video, #wsViewer audio");
+    if (el) { el.currentTime = c.t_start; el.play && el.play().catch(() => {}); }
+    else toggleViewer();
+  }
+}
+
+function wsJumpSeq(seq) {
+  const el = document.getElementById("wsC" + seq);
+  if (el) {
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("hit-cite");
+    setTimeout(() => el.classList.remove("hit-cite"), 2400);
+  }
+  wsViewerJump(seq);
+}
+
+function closeWorkspace() {
+  const bg = document.getElementById("wsBg");
+  if (bg) bg.remove();
+  document.onkeydown = null;
+  WS = { docId: null, chunks: [], toc: [], meta: null, citeSeq: null };
 }
 async function doSearch() {
   const q = document.getElementById("searchQ").value.trim();

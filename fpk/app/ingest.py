@@ -130,7 +130,21 @@ class IngestQueue:
                 else:
                     self.db.set_document_status(doc_id, "failed", error="未提取到文本")
                 return
-            chunks = chunker.chunk_text(text)
+            # v0.14 带锚分块：非图片路按锚段（PDF 页 / MD 标题）切；OCR 路文本行无锚
+            if is_img or ocr_note:
+                chunks = chunker.chunk_text(text)
+            else:
+                # v0.14 带锚分块：PDF 按页 / markdown 按标题；无锚格式退化为普通分块
+                segs = None
+                try:
+                    raw_segs = extractor.extract_pages(data, doc["filename"], ctype)
+                    segs = [({k: s[k] for k in ("page", "heading") if k in s}, s["text"]) for s in raw_segs]
+                except Exception:
+                    segs = None
+                if segs and any(a for a, _ in segs):
+                    chunks = chunker.chunk_segments(segs)
+                else:
+                    chunks = chunker.chunk_text(text)
             if not chunks:
                 self.db.set_document_status(doc_id, "failed", error="分块为空")
                 return

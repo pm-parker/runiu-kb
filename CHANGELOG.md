@@ -1,5 +1,19 @@
 # 儒牛知识库（runiu-kb）变更日志
 
+## v0.14.0 — 2026-12-31
+### 新增：原件双视图（可信查证：结论 ⇄ 原件双向跳转）
+- **chunk 锚三列**（迁移 v8）：`page`（PDF/OCR 页码）/ `t_start`（音视频秒，预留）/ `heading`（MD/HTML 标题）；`replace_chunks` 接受 `dict {text, page?, t_start?, heading?}`（str 兼容）；段切碎时锚继承到段内所有块（页码/标题是区间属性，不是首块私有）
+- **带锚分块** `chunker.chunk_segments`：PDF 逐页（extractor 新增 `_extract_pdf_pages`）、MD/HTML 按标题切段；无锚文本退化为普通 chunk_text
+- **原件预览** `GET /api/documents/:id/raw`：鉴权复用 `_doc_collection`（无权 403）；Content-Type 按扩展名（octet-stream 回落）+ inline Content-Disposition + nosniff + private max-age=3600；BrokenPipe 吞（预览中途关窗）
+- **可检索目录** `GET /api/documents/:id/toc`：聚合 chunk 锚（标题优先 → 页码变化 → 无锚退化粗分段），database.document_toc 单测三路
+- **前端工作台**：文档行「双视图」按钮 → 全屏工作台（左 chunk 逐块渲染 ⇄ 右 PDF iframe 原件，点左侧滚动右侧 viewer.page=；点 TOC 双向定位）；检索/问答引用角标点击 → 直接跳工作台对应 chunk 并高亮
+- MCP `kb.get_document` 返回 chunks 带 page/t_start/heading；E2E §19 新增 12 用例（raw 权限链/Content-Type/逐页提取/锚点入库 as_appuser 降权路/toc 三路/UI 组件/MCP 锚字段）
+### 修复（真机排雷）
+- E2E §19f 锚点入库间歇失败双根因：①root 直调 mcp.py 在 @appdata 留 root 属主文件（WAL 属主切换事故同源）→ as_appuser 降权 + TRIM_APPDEST 定位；②轮询 30×1s 队列积压不够 → 60×2s
+- 清理指纹清单补 `v14`（每轮积压一份 v14.pdf）
+### 验证
+- 测试机 E2E **191/191**；数据库三锚列就位（runiu-kb 属主确认）；残留空库 kb.db/kb.sqlite3 清理
+
 ## v0.12.2 — 2026-12-30
 ### 优化：UI/UE 全链路走查打磨 + E2E 队列治理
 - **动线**：hash 路由（刷新/分享保持视图与选中库）、重渲染恢复滚动位置、空知识库时上传/建源/抓取前置守卫引导（不再静默失败）

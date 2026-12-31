@@ -316,6 +316,92 @@ def _extract_pdf(data: bytes) -> str:
     return text.strip()
 
 
+def _extract_pdf_pages(data: bytes) -> list:
+    """逐页提取：[(page_no, text)]。近似策略：PDF 页对象（/Type /Page）按对象号即文档流出现序，
+    内容流归属页 = 对象号落在相邻两个 /Type /Page 对象号之间的所有流。启发式，绝大多数线性化 PDF 准确。"""
+    if not data.lstrip().startswith(b"%PDF"):
+        raise ExtractError("非 PDF 文件")
+    objs = _pdf_objects(data)
+    # 页边界：/Type /Page（非 /Pages）的对象号升序
+    page_marks = []
+    for num, (_gen, body) in objs.items():
+        head = body.split(b"stream", 1)[0]
+        if re.search(rb"/Type\s*/Page\b", head) and not re.search(rb"/Type\s*/Pages\b", head):
+            page_marks.append(num)
+    page_marks.sort()
+    if not page_marks:
+        return [(1, _extract_pdf(data))] if _extract_pdf(data).strip() else []
+
+    def _text_between(lo: int, hi: int) -> str:
+        parts = []
+        for num in sorted(objs):
+            if lo <= num < hi:
+                _gen, body = objs[num]
+                if b"stream" not in body:
+                    continue
+                head = body.split(b"stream", 1)[0]
+                if (b"/Image" in head or b"/DCTDecode" in head or b"/JPXDecode" in head
+                        or b"/CCITTFaxDecode" in head):
+                    continue
+                stream = _decode_stream(body)
+                if not stream or (b"Tj" not in stream and b"TJ" not in stream and b"BT" not in stream):
+                    continue
+                t = _pdf_text_from_stream(stream)
+                if _sane_text(t):
+                    parts.append(t)
+        return "\n".join(p for p in parts if p.strip()).strip()
+
+    pages = []
+    for i, start in enumerate(page_marks):
+        hi = page_marks[i + 1] if i + 1 < len(page_marks) else 10 ** 9
+        t = _text_between(start, hi)
+        if t:
+            pages.append((i + 1, t))
+    return pages
+
+
+def extract_pages(data: bytes, filename: str = "", content_type: str = "") -> list:
+    """带锚逐段提取：[(anchor, text)]。anchor 为 dict：PDF/OCR → {"page": n}；MD/TXT → {"heading": s}；
+    其他格式 → 单段无锚 {"text": 全文}。供 ingest 写 chunk 锚（v0.14）。"""
+    name = (filename or "").lower()
+    ct = (content_type or "").lower()
+    if name.endswith(".pdf") or ct == "application/pdf":
+        return [{"page": p, "text": t} for p, t in _extract_pdf_pages(data)]
+    if name.endswith((".md", ".markdown", ".mdown")):
+        text = _decode_text(data)
+        out = []
+        cur_h = ""
+        buf = []
+        for line in text.splitlines():
+            m = re.match(r"^(#{1,6})\s+(.{2,80})$", line)
+            if m:
+                if buf:
+                    out.append({"heading": cur_h, "text": "\n\n".join(buf)})
+                    buf = []
+                cur_h = m.group(2).strip()
+            else:
+                buf.append(line)
+        if buf:
+            out.append({"heading": cur_h, "text": "\n\n".join(buf)})
+        # 无任何标题：退化为单段无锚
+        if len(out) == 1 and not out[0].get("heading"):
+            return [{"text": out[0]["text"]}]
+        return [o for o in out if (o.get("text") or "").strip()]
+    # 其余格式：单段无锚（锚 NULL，优雅降级）
+    text, _needs = extract(data, filename, content_type)
+    return [{"text": text}] if text.strip() else []
+
+
+def _decode_text(data: bytes) -> str:
+    """bytes → str（utf-8 优先，回落 gbk/latin-1）。"""
+    for enc in ("utf-8", "gbk", "latin-1"):
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", "replace")
+
+
 # ------------------------------------------------------------------ 入口
 def extract(data: bytes, filename: str = "", content_type: str = "") -> tuple:
     """返回 (text, needs_ocr)。needs_ocr=True 表示提取为空且可能是扫描版。"""
