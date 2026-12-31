@@ -5,6 +5,7 @@
 ## 能力
 
 - **kb.search**：全文检索（FTS5）+ 可选语义检索；支持运算符 `size:>10MB` / `name:xx` / `extension:pdf` / `category:image` / `-word` 排除 / `OR`，响应含 facets 过滤面 + `knowledge` 知识条目（含原始文件引用）；搜索历史按用户隔离（GET/DELETE /api/search/history）
+- **kb.ask**：RAG 问答——严格依据勾选知识库回答，结论附 [n] 引用角标（编号经真实性校验，指向具体文档分块）；未配置 LLM 或调用失败自动降级为检索摘要模式；kb.ask_history 查问答历史
 - **kb.list_collections**：列出知识库
 - **kb.list_documents**：列出文档
 - **kb.get_document**：文档详情 + 分块预览
@@ -51,6 +52,10 @@ python3 /vol1/@appcenter/runiu-kb/cli.py collections
 
 # 检索（响应含 knowledge 知识条目 + facets）
 python3 /vol1/@appcenter/runiu-kb/cli.py search "检索词" --limit 10
+
+# RAG 问答（严格依据知识库回答，结论附 [n] 引用角标）
+python3 /vol1/@appcenter/runiu-kb/cli.py ask "这两份方案在定价上的差异？" --collection 1 --collection 2
+python3 /vol1/@appcenter/runiu-kb/cli.py ask-history --limit 5
 
 # 只看提炼的知识条目 / 知识图谱
 python3 /vol1/@appcenter/runiu-kb/cli.py knowledge --collection 1

@@ -32,6 +32,7 @@ import crawler  # noqa: E402
 import embedder  # noqa: E402
 import event_distill  # noqa: E402
 import llm  # noqa: E402
+import ask as askmod  # noqa: E402
 import fnos_api  # noqa: E402
 import ingest  # noqa: E402
 import ocr  # noqa: E402
@@ -931,6 +932,7 @@ class Handler(BaseHTTPRequestHandler):
             fn = {"health": self._route_health, "overview": self._route_health,
                   "collections": self._route_collections, "documents": self._route_documents,
                   "search": self._route_search, "settings": self._route_settings,
+                  "ask": self._route_ask,
                   "embedding": self._route_settings, "ocr": self._route_settings, "llm": self._route_settings,
                   "folders": self._route_sources, "sources": self._route_sources,
                   "memories": self._route_memories, "threads": self._route_memories,
@@ -1144,6 +1146,58 @@ class Handler(BaseHTTPRequestHandler):
                 _db.add_event(self.uid or 0, (q.get("sessionId") or "").strip()[:128], "http",
                               "search", "", (q.get("q") or "").strip()[:200],
                               _int_or(q.get("collectionId")) or None, "ok", "api/search")
+            except Exception:  # noqa: BLE001
+                pass
+            return self._json(out)
+        raise ApiError("NOT_FOUND", "资源不存在", 404)
+
+    def _route_ask(self, method, r0, r1, r2, q, body, raw, ctype):
+        """v0.13 问答：POST /api/ask {question, collectionIds[], topK}；GET /api/ask/history。"""
+        if method == "GET" and r1 == "history":
+            return self._json({"items": _db.list_ask_logs(uid=self.uid or 0)})
+        if method == "POST":
+            question = (body.get("question") or "").strip()
+            if not question:
+                raise ApiError("EMPTY_QUESTION", "问题不能为空", 422)
+            ids_raw = body.get("collectionIds") or []
+            ids = []
+            for v in ids_raw[:20]:
+                cid = _int_or(v)
+                if cid <= 0:
+                    raise ApiError("BAD_COLLECTION", "collectionIds 含非法值：%r" % (v,), 422)
+                self._require(cid, "reader")          # 勾选的每个库都要有读权限
+                ids.append(cid)
+            try:
+                out = askmod.ask(_db, question, collection_ids=ids or None,
+                                 topk=body.get("topK") or 8, uid=self.uid or 0)
+            except askmod.AskError as e:
+                raise ApiError(e.code, e.message, e.status, **getattr(e, "extra", {}))
+            except llm.LlmError as e:
+                # LLM 在线失败（网络/配额）：降级返回检索片段而非 500，前端可继续查证
+                out = {"answer": "", "degraded": True,
+                       "reason": "问答模型调用失败：%s；以下为最相关的资料片段。" % e,
+                       "citations": [], "question": question}
+                # 失败也补齐 citations（复用检索，不带生成）
+                try:
+                    chunks = askmod._retrieve(_db, question, ids or None, 6)
+                    out["citations"] = [
+                        {"n": i, "documentId": c["documentId"], "filename": c["filename"],
+                         "collectionId": c["collectionId"], "chunkId": c["chunkId"],
+                         "seq": c["seq"], "snippet": c["text"][:160]}
+                        for i, c in enumerate(chunks, 1)]
+                except Exception:  # noqa: BLE001
+                    pass
+            took = out.get("tookMs") or 0
+            try:
+                _db.add_ask_log(self.uid or 0, question, out.get("answer") or "",
+                                out.get("citations") or [], ids, bool(out.get("degraded")),
+                                out.get("model") or "", took)
+            except Exception:  # noqa: BLE001  — 日志失败不影响回答
+                pass
+            try:  # 工作事件层：问答与检索同等上报
+                _db.add_event(self.uid or 0, (body.get("sessionId") or "").strip()[:128], "http",
+                              "ask", "", question[:200], ids[0] if ids else None,
+                              "ok" if not out.get("degraded") else "degraded", "api/ask")
             except Exception:  # noqa: BLE001
                 pass
             return self._json(out)

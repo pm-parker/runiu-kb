@@ -7,6 +7,8 @@
   runiu-kb collections                     # 知识库列表
   runiu-kb documents [--collection ID]     # 文档列表
   runiu-kb search QUERY [--limit N]        # 检索
+  runiu-kb ask QUESTION [--collection ID] [--topk N]   # RAG 问答（附引用角标）
+  runiu-kb ask-history [--limit N]         # 问答历史
   runiu-kb add FILE [--collection ID]      # 上传文档（支持 PDF/Word/PPT/Excel/EPUB/图片/文本）
   runiu-kb fetch URL [--allow-private]     # 预览网页正文提取（不入库）
   runiu-kb web-add URL [--collection ID] [--allow-private]   # 单网页直接入库
@@ -93,6 +95,14 @@ def _qs(**params) -> str:
     return "?" + urlencode({k: v for k, v in params.items() if v not in (None, "")})
 
 
+def _int_or(v, default: int = 0) -> int:
+    """宽松转 int（CLI 参数容错）。"""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
@@ -115,6 +125,32 @@ def main(argv: list[str]) -> int:
         if "--no-knowledge" in argv:
             qs += "&knowledge=0"
         print(_fmt(_request("GET", "/api/search" + qs)))
+    elif cmd == "ask":
+        if len(argv) < 2:
+            print("用法: runiu-kb ask QUESTION [--collection ID ...] [--topk N]", file=sys.stderr)
+            return 1
+        cols = []
+        for i, a in enumerate(argv):
+            if a == "--collection" and i + 1 < len(argv):
+                cols.append(argv[i + 1])
+        body = {"question": argv[1], "collectionIds": [_int_or(c) for c in cols if str(c).isdigit()]}
+        tk = _arg(argv, "--topk")
+        if tk:
+            body["topK"] = _int_or(tk)
+        out = _request("POST", "/api/ask", body)
+        if out.get("degraded"):
+            print("[检索摘要模式]" + out.get("reason", ""))
+        elif out.get("answer"):
+            print(out["answer"])
+            print()
+            print("模型：%s · %s ms" % (out.get("model", ""), out.get("tookMs", "")))
+        elif out.get("noResult"):
+            print("资料中未找到相关内容")
+        for c in out.get("citations", []):
+            print("  [%s] %s · 文档 %s 分块 %s" % (c.get("n"), c.get("filename"), c.get("documentId"), c.get("seq")))
+            print("        %s" % (c.get("snippet", "")[:100]))
+    elif cmd == "ask-history":
+        print(_fmt(_request("GET", "/api/ask/history" + _qs(limit=_arg(argv, "--limit", "10")))))
     elif cmd == "knowledge":
         print(_fmt(_request("GET", "/api/knowledge" + _qs(collectionId=_arg(argv, "--collection"),
                                                           kind=_arg(argv, "--kind"), limit=_arg(argv, "--limit", "50")))))

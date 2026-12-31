@@ -64,7 +64,7 @@ $C -X POST http://x/api/ocr/test -H "$H" </dev/null | j "print('  ocr/test ok=',
 echo "## 4. 上传真实扫描版 PDF（自造：图片→PDF）"
 # 历史残留清理 v2：轮询删到净（上限 6 轮）。历次测试积压会让并发=1 的队列等待数分钟（实测 50 张 scan.png ≈ 3-5 分钟）
 # 只删「测试指纹」文件（fixture 名），绝不碰用户真实文档
-PAT_URL='scan.png%20scan.pdf%20e2e.%20eurotext%20phototest%20zen.html%20wiki_fnos%20lunyu.html%20daodejing.html%20alice.epub%20bob.md%20alice.md%20carol.md%20robot.md%20hello'
+_PAT_URL='scan.png%20scan.pdf%20e2e.%20eurotext%20phototest%20zen.html%20wiki_fnos%20lunyu.html%20daodejing.html%20alice.epub%20bob.md%20alice.md%20carol.md%20robot.md%20hello'
 for ROUND in 1 2 3 4 5 6; do
   STALE_IDS=$($C "http://x/api/documents?status=queued&limit=200" -H "$H" </dev/null | j "
 import json
@@ -442,5 +442,42 @@ $C http://x/api/settings -H "$H" </dev/null | grep -q '"llmBaseUrl": ""' && ok "
 # 17f MCP kb.llm_test（未配置时返 ok=false 属预期，只验工具存在且返回结构完整）
 MCPJSON=$(cd /vol1/@appcenter/runiu-kb && echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kb.llm_test","arguments":{}}}' | timeout 10 python3 mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'ok\\": ' && ok "MCP kb.llm_test" || ng "MCP kb.llm_test 失败: $MCPJSON"
 UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); echo "$UIHTML" | grep -q saveLlm && ok "UI 含智能摘要 saveLlm" || ng "UI 缺 saveLlm"
+
+echo "## 18. v0.13 RAG 问答与引用"
+# 18a 空问题 422
+$C -X POST http://x/api/ask -H "$H" -d '{"question":" "}' </dev/null | grep -q EMPTY_QUESTION && ok "ask 空问题 422" || ng "ask 空问题未拦"
+# 18b 非法 collectionIds 422
+$C -X POST http://x/api/ask -H "$H" -d '{"question":"q","collectionIds":["abc"]}' </dev/null | grep -q BAD_COLLECTION && ok "ask 非法库 id 422" || ng "ask 非法 id 未拦"
+# 18c 不存在库 404（权限收敛）
+$C -X POST http://x/api/ask -H "$H" -d '{"question":"q","collectionIds":[999999]}' </dev/null | grep -q '404\|NOT_FOUND\|不存在\|FORBIDDEN' && ok "ask 不存在库拒绝（404/403 均可：先权限后存在性防探测）" || ng "ask 不存在库未拒"
+# 18d 正常问答（无 LLM → degraded + citations 非空；EXC 为既有测试库）
+ASKR=$($C -X POST http://x/api/ask -H "$H" -d "{\"question\":\"测试\",\"collectionIds\":[$EXC],\"topK\":4}" </dev/null)
+echo "$ASKR" | grep -q '"degraded": true' && ok "ask 无 LLM 降级 degraded=true" || ng "ask 未降级: $ASKR"
+echo "$ASKR" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["citations"], d; c=d["citations"][0]; assert all(k in c for k in ("n","documentId","chunkId","seq","snippet","filename")), c; print("ok")' >/dev/null && ok "ask citations 结构完整" || ng "ask citations 结构异常: $ASKR"
+# 18e 历史落库
+$C http://x/api/ask/history -H "$H" </dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["items"], d; it=d["items"][0]; assert isinstance(it["citations"], list), it; print("ok")' >/dev/null && ok "ask/history 落库含引用" || ng "ask/history 异常"
+# 18f 引用校验单元（直接调 ask._validate_citations）
+cd $APP && python3 - <<'PYEOF'
+import sys; sys.path.insert(0, 'app')
+import ask
+clean, cits = ask._validate_citations('甲 [1] 乙 [3] 幻 [9]', [
+    {'n':1,'text':'a','documentId':1,'filename':'f','collectionId':1,'chunkId':1,'seq':0},
+    {'n':3,'text':'c','documentId':2,'filename':'g','collectionId':1,'chunkId':3,'seq':1}])
+assert clean == '甲 [1] 乙 [2] 幻' and [c['n'] for c in cits] == [1, 2], (clean, cits)
+clean2, cits2 = ask._validate_citations('全幻觉 [7][8]', [])
+assert clean2 == '全幻觉' and cits2 == []
+print('cite-ok')
+PYEOF
+CLEAN=$?; [ $CLEAN -eq 0 ] && ok "引用校验：删幻角标+重排" || ng "引用校验失败（rc=$CLEAN）"
+# 18g MCP kb.ask（无 LLM 降级路）
+MCPJSON=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kb.ask","arguments":{"question":"测试","collectionIds":[]}}}' | TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb timeout 15 python3 /tmp/kbfix/as_appuser.py python3 $APP/mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'degraded.*true' && ok "MCP kb.ask 降级含 citations" || ng "MCP kb.ask 失败: $MCPJSON"
+# 18h MCP kb.ask_history
+MCPJSON=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kb.ask_history","arguments":{"limit":3}}}' | TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb timeout 10 python3 /tmp/kbfix/as_appuser.py python3 $APP/mcp.py 2>/dev/null | head -1 || true); echo "$MCPJSON" | grep -q 'items' && ok "MCP kb.ask_history" || ng "MCP kb.ask_history 失败: $MCPJSON"
+# 18i CLI ask（socket 路，无 LLM 降级）
+CLIOUT=$(TRIM_APPDEST=$APP TRIM_PKGVAR=/vol1/@appdata/runiu-kb timeout 20 python3 /tmp/kbfix/as_appuser.py python3 $APP/cli.py ask "测试" --collection $EXC </dev/null 2>&1 || true); echo "$CLIOUT" | grep -q '检索摘要模式\|\[1\]' && ok "CLI ask 降级输出片段" || ng "CLI ask 失败: $CLIOUT"
+# 18j UI 含问答元素
+UIHTML=$($C http://x/ -H "$H" </dev/null 2>/dev/null); echo "$UIHTML" | grep -q 'doAsk\|colpicker\|jumpCitation' && ok "UI 含问答组件" || ng "UI 缺问答组件"
+# 18k ask 未污染 llm 设置（17e 已清空，确认仍在空态）
+$C http://x/api/settings -H "$H" </dev/null | grep -q '"llmBaseUrl": ""' && ok "ask 未污染 llm 设置" || ng "llm 设置被污染"
 
 echo; echo "==== E2E RESULT: PASS=$P FAIL=$F ===="

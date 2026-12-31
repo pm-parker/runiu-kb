@@ -30,9 +30,27 @@ APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "runiu-kb", "version": "0.12.2"}
+SERVER_INFO = {"name": "runiu-kb", "version": "0.13.0"}
 
 TOOLS = [
+    {
+        "name": "kb.ask",
+        "description": "基于知识库的 RAG 问答：严格依据勾选来源回答，回答附 [n] 引用角标（已校验真实性）。未配置 LLM 时降级返回最相关片段",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "用户问题"},
+                "collectionIds": {"type": "array", "items": {"type": "integer"}, "description": "限定来源知识库 id 列表（可选，空=全库）"},
+                "topK": {"type": "integer", "description": "引用片段数上限，默认 8，最大 12"},
+            },
+            "required": ["question"],
+        },
+    },
+    {
+        "name": "kb.ask_history",
+        "description": "查看问答历史（最近 N 条，含回答与引用）",
+        "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "description": "默认 10"}}},
+    },
     {
         "name": "kb.list_users",
         "description": "列出已建档的飞牛用户及角色（owner/admin/member）",
@@ -487,6 +505,14 @@ def _report_tool_event(db: Database, tool_name: str, args: dict, ok: bool, sessi
         pass
 
 
+def _int_arg(v, default: int) -> int:
+    """宽容 int 转换（MCP args 可信度低，防 None/字符串）。"""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
 def _handle_tool(db: Database, name: str, args: dict):
     if name == "kb.health":
         import sqlite3
@@ -533,6 +559,27 @@ def _handle_tool(db: Database, name: str, args: dict):
             except Exception:  # noqa: BLE001 - 知识路失败不影响检索
                 pass
         return out
+    if name == "kb.ask":
+        import ask as _ask
+        try:
+            return _ask.ask(db, str(args["question"]),
+                            collection_ids=[int(x) for x in (args.get("collectionIds") or [])][:20] or None,
+                            topk=_int_arg(args.get("topK"), 8), uid=-1)
+        except _ask.AskError as e:
+            out = {"error": e.message, "code": e.code}
+            out.update(getattr(e, "extra", {}))
+            return out
+        except llm.LlmError as e:
+            chunks = _ask._retrieve(db, str(args["question"]),
+                                    [int(x) for x in (args.get("collectionIds") or [])][:20] or None, 6)
+            return {"degraded": True, "answer": "",
+                    "reason": "问答模型调用失败：%s；以下为最相关片段" % e,
+                    "citations": [{"n": i, "documentId": c["documentId"], "filename": c["filename"],
+                                   "collectionId": c["collectionId"], "chunkId": c["chunkId"],
+                                   "seq": c["seq"], "snippet": c["text"][:160]}
+                                  for i, c in enumerate(chunks, 1)]}
+    if name == "kb.ask_history":
+        return {"items": db.list_ask_logs(uid=0, limit=_int_arg(args.get("limit"), 10))}
     if name == "kb.add_document":
         cid = int(args["collectionId"])
         if not db.get_collection(cid):

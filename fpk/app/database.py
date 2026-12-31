@@ -355,6 +355,22 @@ class Database:
         if "distilled" not in ecols:
             conn.execute("ALTER TABLE work_events ADD COLUMN distilled INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_distilled ON work_events(distilled, session_id)")
+        # v0.13 问答日志（ask_logs 在 _SCHEMA 的 CREATE TABLE IF NOT EXISTS 已覆盖新库；老库幂等建表）
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ask_logs ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "uid INTEGER NOT NULL DEFAULT 0,"
+            "question TEXT NOT NULL,"
+            "answer TEXT NOT NULL DEFAULT '',"
+            "citations TEXT NOT NULL DEFAULT '[]',"
+            "collection_ids TEXT NOT NULL DEFAULT '[]',"
+            "degraded INTEGER NOT NULL DEFAULT 0,"
+            "model TEXT NOT NULL DEFAULT '',"
+            "took_ms REAL NOT NULL DEFAULT 0,"
+            "created_at TEXT NOT NULL DEFAULT (datetime('now'))"
+            ")"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ask_logs_uid ON ask_logs(uid, created_at)")
 
     # ---------------- collections ----------------
     def list_collections(self, uid: int = 0):
@@ -790,6 +806,47 @@ class Database:
         with self._write_lock:
             conn.execute("DELETE FROM search_log WHERE uid = ?", (uid,))
             conn.commit()
+
+    # ---------------- ask logs（v0.13） ----------------
+    def add_ask_log(self, uid: int, question: str, answer: str, citations: list,
+                    collection_ids: list, degraded: bool, model: str, took_ms: float) -> int:
+        conn = self._conn()
+        with self._write_lock:
+            cur = conn.execute(
+                "INSERT INTO ask_logs(uid, question, answer, citations, collection_ids, degraded, model, took_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (uid, question[:500], answer, json.dumps(citations, ensure_ascii=False),
+                 json.dumps(collection_ids or []), 1 if degraded else 0, model, took_ms),
+            )
+            conn.commit()
+            return self._lastrowid(cur)
+
+    def list_ask_logs(self, uid: int = 0, limit: int = 20):
+        """uid≠0 只看自己的；uid=0（Bearer/CLI）看全部。"""
+        conn = self._conn()
+        if uid:
+            rows = conn.execute(
+                "SELECT id, question, answer, citations, collection_ids, degraded, model, took_ms, created_at "
+                "FROM ask_logs WHERE uid = ? ORDER BY id DESC LIMIT ?", (uid, limit)
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, question, answer, citations, collection_ids, degraded, model, took_ms, created_at "
+                "FROM ask_logs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["citations"] = json.loads(d["citations"])
+            except (ValueError, TypeError):
+                d["citations"] = []
+            try:
+                d["collection_ids"] = json.loads(d["collection_ids"])
+            except (ValueError, TypeError):
+                d["collection_ids"] = []
+            out.append(d)
+        return out
 
     def search_facets(self, parsed: "dict | None" = None, collection_id: "int | None" = None,
                       uid_scope: "list | None" = None):

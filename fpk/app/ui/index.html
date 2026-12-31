@@ -164,6 +164,25 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}summary::be
 .searchbar input{height:34px;padding-left:32px;font-size:14px}
 .searchbar select{width:180px;height:34px}
 .searchbar button{height:34px}
+/* v0.13 问答模式 */
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;height:34px}
+.seg button{border:0;background:var(--surface);color:var(--muted);padding:0 14px;font-size:13px;cursor:pointer;display:flex;align-items:center;gap:5px}
+.seg button.on{background:var(--brand-weak);color:var(--brand);font-weight:600}
+.cite{color:var(--brand);font-weight:600;font-size:11px;cursor:pointer;vertical-align:super;padding:0 1px;user-select:none}
+.cite:hover{text-decoration:underline}
+.ask-degraded{border:1px solid var(--warn,#d08800);background:rgba(208,136,0,.07);border-radius:6px;padding:10px 12px;font-size:13px;color:var(--text);margin-bottom:12px}
+.ask-answer{font-size:14px;line-height:1.75;white-space:pre-wrap;margin-bottom:14px}
+.citelist{border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.citelist .cit{display:flex;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);cursor:pointer;font-size:12px;align-items:baseline}
+.citelist .cit:last-child{border-bottom:0}
+.citelist .cit:hover{background:var(--surface2)}
+.citelist .cit .n{color:var(--brand);font-weight:600;flex:none;width:22px}
+.citelist .cit .fn{color:var(--text);font-weight:500}
+.citelist .cit .snip{color:var(--muted);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.colpicker{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.colpicker label{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:14px;padding:3px 10px;font-size:12px;color:var(--text);cursor:pointer;user-select:none}
+.colpicker label.on{border-color:var(--brand);color:var(--brand);background:var(--brand-weak)}
+.colpicker input{accent-color:var(--brand)}
 .hit{background:var(--surface);border:1px solid var(--line);border-radius:4px;margin-bottom:8px;overflow:hidden}
 .hit .top{display:flex;align-items:center;gap:10px;height:36px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--surface2)}
 .hit .top .doc{font-size:13px;font-weight:600;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
@@ -224,6 +243,7 @@ mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
 .msg .body{flex:1;white-space:pre-wrap;word-break:break-word;color:var(--text2)}
 .chunkbox{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
 .chunkbox:last-child{border-bottom:none}
+.chunkbox.hit-cite{background:var(--brand-weak);outline:1px solid var(--brand);border-radius:4px;padding:8px 6px}
 .chunkbox .n{font-size:11px;color:var(--faint);margin-right:8px;font-variant-numeric:tabular-nums}
 .chunkbox pre{white-space:pre-wrap;word-break:break-word;font:inherit;color:var(--text2)}
 .preview{font-size:12px;color:var(--text);background:var(--surface2);border:1px solid var(--line);border-radius:4px;padding:8px 10px;max-height:180px;overflow:auto;white-space:pre-wrap;margin-top:10px;line-height:1.5}
@@ -290,7 +310,7 @@ mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
 // API base 随网关前缀自适应：飞牛统一网关下页面在 /app/<name>/ 下，
 // fetch 绝对路径 /api/... 会打到网关根路径 → 404；直连 socket 时 pathname 为 /api/... 或 /。
 const API = (location.pathname.match(/^\/app\/[^/]+/) || [""])[0] + "/api";
-let state = { view: "overview", collectionId: null, token: localStorage.getItem("runiukb_token") || "" };
+let state = { view: "overview", collectionId: null, token: localStorage.getItem("runiukb_token") || "", searchMode: "find", askCols: [], lastAskQ: "", lastAsk: null };
 
 // ---------- 图标（内联 Lucide 线性，24 网格 1.75px）----------
 const IC = {
@@ -986,19 +1006,115 @@ views.search = async () => {
   const cols = (await api("/collections")).items || [];
   state.colMap = Object.fromEntries(cols.map(c => [c.id, c.name]));
   const q0 = state.lastQuery || "";
+  const mode = state.searchMode === "ask" ? "ask" : "find";
   return `<div class="view">
-    ${topbar("检索", "", `<span class="crumb">FTS5 全文 · 中文 trigram${state.semantic ? " · 语义融合" : ""}</span>`)}
+    ${topbar("检索", "", `<div class="seg"><button class="${mode==="find"?"on":""}" onclick="setSearchMode('find')">检索</button><button class="${mode==="ask"?"on":""}" onclick="setSearchMode('ask')">问答</button></div>`)}
+    ${mode === "ask" ? askBar(cols) : `
     <div class="searchbar">
       <div class="box">${ic("search")}<input id="searchQ" placeholder="搜索文档内容…支持 size:>10MB / name:xx / extension:pdf / -word" value="${esc(q0)}" onkeydown="if(event.key==='Enter')doSearch()" oninput="searchSuggest()" autocomplete="off" autofocus>
         <div id="searchSuggest" style="display:none;position:absolute;left:0;right:0;top:36px;background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.08);z-index:30;max-height:240px;overflow:auto"></div>
       </div>
       <select id="searchCol"><option value="">全部知识库</option>${cols.map(c => `<option value="${c.id}" ${String(c.id)===String(state.lastCol||"")?"selected":""}>${esc(c.name)}</option>`).join("")}</select>
       ${btn("search", "检索", 'onclick="doSearch()"')}
-    </div>
-    <div id="searchResults">${state.lastResults ? renderResults(state.lastResults, state.lastQuery) : `<div class="empty">${ic("search", "lg")}输入关键词，回车检索</div>`}</div>
-    <div id="facetHost"></div>
+    </div>`}
+    <div id="searchResults">${mode === "ask" ? (state.lastAsk ? renderAsk(state.lastAsk) : `<div class="empty">${ic("search", "lg")}勾选来源，输入问题，回答附原文角标</div>`) : (state.lastResults ? renderResults(state.lastResults, state.lastQuery) : `<div class="empty">${ic("search", "lg")}输入关键词，回车检索</div>`)}</div>
+    ${mode === "find" ? `<div id="facetHost"></div>` : ""}
   </div>`;
 };
+
+function setSearchMode(m) {
+  state.searchMode = m;
+  render();
+}
+
+// 问答模式：来源多选 + 问题输入（redesign-v1 §v0.13）
+function askBar(cols) {
+  const sel = state.askCols || [];
+  return `
+    <div class="colpicker" id="askCols">${cols.length ? cols.map(c => `<label class="${sel.includes(String(c.id))||sel.includes(c.id)?"on":""}"><input type="checkbox" value="${c.id}" ${sel.includes(String(c.id))||sel.includes(c.id)?"checked":""} onchange="toggleAskCol(${c.id}, this.checked)">${esc(c.name)}</label>`).join("") : `<span class="muted">暂无知识库</span>`}</div>
+    <div class="searchbar">
+      <div class="box">${ic("search")}<input id="askQ" placeholder="基于勾选的来源提问，如：这两份方案在定价上的差异？" value="${esc(state.lastAskQ||"")}" onkeydown="if(event.key==='Enter')doAsk()" autocomplete="off"></div>
+      ${btn("search", "提问", 'onclick="doAsk()"')}
+    </div>`;
+}
+function toggleAskCol(id, on) {
+  const sel = new Set((state.askCols || []).map(String));
+  if (on) sel.add(String(id)); else sel.delete(String(id));
+  state.askCols = [...sel];
+  document.querySelectorAll("#askCols label").forEach(l => {
+    const cb = l.querySelector("input");
+    l.classList.toggle("on", cb.checked);
+  });
+}
+
+function renderCitations(list) {
+  const colMap = state.colMap || {};
+  return `<div class="citelist">${(list||[]).map(c => `
+    <div class="cit" onclick="openCitation(${c.documentId}, ${c.chunkId}, ${c.seq})" title="点击定位原文">
+      <span class="n">[${c.n}]</span><span class="fn">${esc(c.filename)}</span>
+      <span class="muted" style="flex:none">${esc(colMap[c.collectionId] || "")}</span>
+      <span class="snip">${esc(c.snippet)}</span>
+    </div>`).join("")}</div>`;
+}
+
+function renderAsk(r) {
+  const parts = [];
+  if (r.degraded) parts.push(`<div class="ask-degraded">${esc(r.reason || "当前为检索摘要模式")}</div>`);
+  if (r.noResult) parts.push(`<div class="results-head">资料中未找到与「${esc(r.question)}」相关的内容</div>`);
+  if (r.answer) {
+    // 角标 [n] → 可点击 sup（后端已校验编号真实性）
+    const html = esc(r.answer).replace(/&#39;/g, "'").replace(/\[(\d{1,2})\]/g,
+      (m, n) => `<sup class="cite" title="点击查看来源 ${n}" onclick="jumpCitation(${n})">[${n}]</sup>`);
+    parts.push(`<div class="ask-answer">${html}</div>`);
+    if (r.model) parts.push(`<div class="results-head" style="margin-bottom:8px">${esc(r.model)} · ${esc(String(r.tookMs))} ms · 依据 ${r.usedChunks || (r.citations||[]).length} 个片段</div>`);
+  }
+  if ((r.citations||[]).length) parts.push(`<div class="muted" style="font-size:12px;margin:10px 0 6px">引用来源（点击定位）</div>`, renderCitations(r.citations));
+  return parts.join("") || `<div class="empty">无内容</div>`;
+}
+
+function jumpCitation(n) {
+  const r = state.lastAsk;
+  if (!r) return;
+  const c = (r.citations||[]).find(x => x.n === Number(n));
+  if (!c) { toast("引用不存在", true); return; }
+  openCitation(c.documentId, c.chunkId, c.seq);
+}
+
+// 定位引用：打开文档分块弹窗并高亮目标块（v0.14 双视图前的过渡交互）
+async function openCitation(docId, chunkId, seq) {
+  try {
+    const d = await api("/documents/" + docId);
+    const r = await api("/documents/" + docId + "/chunks?limit=200");
+    const items = (r.items||[]);
+    const total = r.total != null ? r.total : items.length;
+    const box = (cs) => (cs||[]).map(c => `<div class="chunkbox${c.id===chunkId||c.seq===seq?" hit-cite":""}" id="chunk-${c.seq}"><span class="n">#${c.seq}</span><pre>${esc(c.text)}</pre></div>`).join("") || '<div class="empty">无分块</div>';
+    showModal(`原文定位 · ${esc(d.filename||"")}`, `<div id="chunkList">${box(items)}</div>`, [
+      total > items.length ? ghost("layers", "显示全部", `onclick="viewDocAll(${docId},${total})"`) : "",
+      ghost("", "关闭", 'onclick="hideModal()"')
+    ]);
+    const el = document.getElementById("chunk-" + seq);
+    if (el) el.scrollIntoView({block: "center"});
+  } catch(e) { toast(e.message, true); }
+}
+
+async function doAsk() {
+  const q = document.getElementById("askQ").value.trim();
+  if (!q) { toast("请输入问题", true); return; }
+  const cols = (state.askCols || []).map(Number).filter(Boolean);
+  state.lastAskQ = q;
+  const box = document.getElementById("searchResults");
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+  box.innerHTML = skeleton(3);
+  try {
+    const r = await api("/ask", {method:"POST", body: JSON.stringify({question: q, collectionIds: cols})});
+    state.lastAsk = r;
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    box.innerHTML = renderAsk(r);
+  } catch(e) {
+    // pi-lens-ignore: no-inner-html-js, no-inner-html
+    box.innerHTML = `<div class="empty" style="color:var(--danger)">${esc(e.message)}</div>`;
+  }
+}
 
 function renderResults(r, q) {
   const items = r.items || [];
